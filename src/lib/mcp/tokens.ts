@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Prisma, type TransactionSource } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { authFailureBudget, readClientKey, recordAuthFailure } from "./auth-throttle";
 import { parseScopes, type McpScope } from "./scopes";
 
 /** Distinctive prefix so a leaked token is greppable and recognisable in a config file. */
@@ -18,7 +19,10 @@ const PREFIX_KEEP = TOKEN_PREFIX.length + 6;
  *  This is the only ceiling on how hard a token can be pulled, valid or not: every tool is a
  *  database read, and nothing else here bounds request volume. It is charged before the
  *  revoked/expired checks so that a revoked credential cannot be replayed without limit. Sized well above real use: a Claude
- *  Desktop conversation issues a handful of tool calls per turn, not hundreds. */
+ *  Desktop conversation issues a handful of tool calls per turn, not hundreds.
+ *
+ *  It can only meter a request whose credential matches a row, which leaves the `MISSING` and
+ *  `INVALID` branches unbounded. `auth-throttle.ts` covers those, per client address. */
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 300;
 
@@ -216,8 +220,27 @@ export const authenticateMcpRequest = async (
   headers: Headers,
   now = new Date()
 ): Promise<McpAuthResult> => {
+  // Charged against the client address rather than a token, because the two branches below run
+  // before any token is known and were the only unmetered way into this endpoint. It counts
+  // failures alone, so a usable credential is never refused for sharing an egress address with a
+  // broken client -- see `auth-throttle.ts` for why that case is the one that shaped this.
+  const client = readClientKey(headers);
+  const budget = authFailureBudget(client, now.getTime());
+  const throttled: McpAuthResult | null = budget.exhausted
+    ? {
+        ok: false,
+        failure: { reason: "RATE_LIMITED", retryAfterSeconds: budget.retryAfterSeconds },
+      }
+    : null;
+
   const presented = readPresentedToken(headers);
-  if (!presented) return { ok: false, failure: { reason: "MISSING" } };
+  if (!presented) {
+    // A request carrying no credential at all cannot turn out to be valid, so an exhausted
+    // budget refuses it here, before the database is touched.
+    if (throttled) return throttled;
+    recordAuthFailure(client, now.getTime());
+    return { ok: false, failure: { reason: "MISSING" } };
+  }
 
   const record = await prisma.mcpToken.findUnique({
     where: { tokenHash: hashMcpToken(presented) },
@@ -235,6 +258,12 @@ export const authenticateMcpRequest = async (
   // The unique-index lookup already decided this; the compare re-checks it in constant time so
   // the branch does not depend on how far two digests happened to match.
   if (!record || !digestsMatch(record.tokenHash, hashMcpToken(presented))) {
+    // The lookup ran even on an exhausted budget, deliberately: whether a presented credential
+    // is good is not knowable without it, and refusing before it would lock a working token out
+    // of an address some other client is flooding from. One indexed read on a hash is the price
+    // of never doing that.
+    if (throttled) return throttled;
+    recordAuthFailure(client, now.getTime());
     return { ok: false, failure: { reason: "INVALID" } };
   }
   // Charged *before* the revoked/expired branches, not after. Revocation is the response to a
