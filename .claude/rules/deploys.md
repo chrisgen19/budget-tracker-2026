@@ -86,8 +86,10 @@ every deploy.
 production had built from the Dockerfile, as `nixpacks.toml` was before it. So setting Coolify's
 Build Pack to Railpack or Nixpacks does not fall back to an older working setup: either one
 auto-detects a Node app and runs plain `pnpm build`, which ships code without its migrations and
-skips the drift check (#192), and starts a server the `output: "standalone"` build does not
-provide. To back out a bad deploy, use Coolify's rollback to a previous image (it keeps two)
+skips the drift check (#192). Worse, the deploy looks healthy: the detected app runs this repo's
+`start` script, and `next start` only logs a warning about `output: "standalone"` and serves
+anyway, so the app comes up green against a database that was never migrated. To back out a bad
+deploy, use Coolify's rollback to a previous image (it keeps two)
 or revert the commit; never switch the Build Pack.
 
 ## An API response shape change needs one release of backward compatibility
