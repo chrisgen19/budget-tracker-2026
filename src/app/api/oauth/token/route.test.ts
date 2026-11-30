@@ -6,7 +6,7 @@ const store = vi.hoisted(() => ({
   tokens: [] as Record<string, unknown>[],
   codes: [] as Record<string, unknown>[],
 }));
-const mocks = vi.hoisted(() => ({ findClient: vi.fn(), claim: vi.fn() }));
+const mocks = vi.hoisted(() => ({ findClient: vi.fn(), find: vi.fn(), consume: vi.fn() }));
 
 /** The `where` subset these functions use: equality, `{ gt }` on dates, and `OR`. */
 const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
@@ -51,7 +51,10 @@ vi.mock("@/lib/prisma", () => {
 });
 
 vi.mock("@/lib/oauth/clients", () => ({ findClient: mocks.findClient }));
-vi.mock("@/lib/oauth/codes", () => ({ claimAuthorizationCode: mocks.claim }));
+vi.mock("@/lib/oauth/codes", () => ({
+  findAuthorizationCode: mocks.find,
+  consumeAuthorizationCode: mocks.consume,
+}));
 
 import { prisma } from "@/lib/prisma";
 import { tokenLimiter } from "@/lib/oauth/connections";
@@ -74,7 +77,7 @@ const codeRow = (over: Record<string, unknown> = {}) => ({
   scopes: ["budget:read", "transactions:read"],
   expiryDays: 30,
   expiresAt: new Date(Date.now() + 60_000),
-  usedAt: new Date(),
+  usedAt: null,
   issuedTokenId: null,
   createdAt: new Date(),
   ...over,
@@ -104,6 +107,7 @@ const codeGrant = (over: Record<string, string> = {}) => ({
 });
 
 const exchange = async () => {
+  store.codes = [codeRow()];
   const res = await POST(form(codeGrant()));
   return OAuthTokensSchema.parse(await res.json());
 };
@@ -115,13 +119,21 @@ beforeEach(() => {
   vi.stubEnv("NEXTAUTH_URL", "https://budget.example");
   tokenLimiter.reset();
   store.tokens = [];
-  store.codes = [{ id: "code1", issuedTokenId: null }];
+  store.codes = [codeRow()];
   mocks.findClient.mockReset();
-  mocks.claim.mockReset();
+  mocks.find.mockReset();
+  mocks.consume.mockReset();
   mocks.findClient.mockImplementation(async (id: string) =>
     id === CLIENT.clientId ? CLIENT : id === OTHER.clientId ? OTHER : null,
   );
-  mocks.claim.mockResolvedValue({ status: "ok", row: codeRow() });
+  // A stateful fake with the real semantics: find reads the row, consume wins at most once.
+  mocks.find.mockImplementation(async () => store.codes[0] ?? null);
+  mocks.consume.mockImplementation(async (_id: string, now: Date) => {
+    const row = store.codes[0] as { usedAt: Date | null; expiresAt: Date };
+    if (row.usedAt !== null || row.expiresAt <= now) return false;
+    row.usedAt = now;
+    return true;
+  });
   info = vi.spyOn(console, "info").mockImplementation(() => {});
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -161,7 +173,7 @@ describe("authorization_code grant", () => {
   });
 
   it("names a loopback connection (localhost)", async () => {
-    mocks.claim.mockResolvedValue({ status: "ok", row: codeRow({ redirectUri: LOOPBACK }) });
+    store.codes = [codeRow({ redirectUri: LOOPBACK })];
     await POST(form(codeGrant({ redirect_uri: LOOPBACK })));
     expect(store.tokens[0].name).toBe("Claude (localhost)");
   });
@@ -186,32 +198,57 @@ describe("authorization_code grant", () => {
   });
 
   it("refuses a redirect_uri differing only by port (Review Focus 1)", async () => {
-    mocks.claim.mockResolvedValue({ status: "ok", row: codeRow({ redirectUri: LOOPBACK }) });
+    store.codes = [codeRow({ redirectUri: LOOPBACK })];
     const res = await POST(form(codeGrant({ redirect_uri: "http://localhost:3118/callback" })));
     await expectError(res, 400, "invalid_grant");
     expect(store.tokens).toHaveLength(0);
   });
 
-  it("refuses an expired or unknown code", async () => {
-    mocks.claim.mockResolvedValue({ status: "invalid" });
+  it("refuses an unknown code", async () => {
+    mocks.find.mockResolvedValue(null);
     await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
+    expect(mocks.consume).not.toHaveBeenCalled();
+  });
+
+  it("refuses an expired code without consuming it", async () => {
+    store.codes = [codeRow({ expiresAt: new Date(Date.now() - 1000) })];
+    await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
+    expect(mocks.consume).not.toHaveBeenCalled();
+    expect(store.tokens).toHaveLength(0);
+  });
+
+  describe("a wrong attempt does not burn the code", () => {
+    it.each([
+      ["verifier", () => codeGrant({ code_verifier: "w".repeat(43) })],
+      ["client", () => codeGrant({ client_id: "btoc_two" })],
+      ["redirect_uri", () => codeGrant({ redirect_uri: LOOPBACK })],
+    ])("a wrong %s, then the right one, succeeds", async (_label, wrong) => {
+      await expectError(await POST(form(wrong())), 400, "invalid_grant");
+      expect(mocks.consume).not.toHaveBeenCalled();
+      expect(store.codes[0].usedAt).toBeNull();
+      const res = await POST(form(codeGrant()));
+      expect(res.status).toBe(200);
+      expect(store.tokens).toHaveLength(1);
+    });
+  });
+
+  it("gives exactly one of two concurrent correct exchanges a token", async () => {
+    const results = await Promise.all([POST(form(codeGrant())), POST(form(codeGrant()))]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+    expect(store.tokens).toHaveLength(1);
+    expect(store.tokens[0].revokedAt).toBeNull();
   });
 
   describe("a reused code", () => {
-    const reused = (tokenId: string | null, over: Record<string, unknown> = {}) => ({
-      status: "reused",
-      issuedTokenId: tokenId,
-      clientId: "c1",
-      redirectUri: HOSTED,
-      codeChallenge: s256Challenge(VERIFIER),
-      ...over,
-    });
+    const reused = (tokenId: string | null, over: Record<string, unknown> = {}) => {
+      store.codes = [codeRow({ usedAt: new Date(), issuedTokenId: tokenId, ...over })];
+    };
     const reuseLine = () => JSON.parse(loggedLines().find((l) => l.includes("oauth_code_reuse")) ?? "{}");
 
     it("revokes the connection when client, redirect_uri and verifier all match", async () => {
       await exchange();
       const tokenId = store.tokens[0].id;
-      mocks.claim.mockResolvedValue(reused(tokenId as string));
+      reused(tokenId as string);
       await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
       expect(store.tokens[0].revokedAt).toBeInstanceOf(Date);
       expect(reuseLine()).toMatchObject({ revoked: true, tokenId, presentingClientId: "c1" });
@@ -223,7 +260,7 @@ describe("authorization_code grant", () => {
       ["verifier", () => codeGrant({ code_verifier: "w".repeat(43) })],
     ])("refuses without revoking when the %s does not match", async (_label, fields) => {
       await exchange();
-      mocks.claim.mockResolvedValue(reused(store.tokens[0].id as string));
+      reused(store.tokens[0].id as string);
       await expectError(await POST(form(fields())), 400, "invalid_grant");
       expect(store.tokens[0].revokedAt).toBeNull();
       expect(reuseLine()).toMatchObject({ revoked: false });
@@ -231,7 +268,7 @@ describe("authorization_code grant", () => {
 
     it("answers a reuse inside the race window without revoking anything (R6)", async () => {
       await exchange();
-      mocks.claim.mockResolvedValue(reused(null));
+      reused(null);
       await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
       expect(store.tokens[0].revokedAt).toBeNull();
       expect(reuseLine()).toMatchObject({ revoked: false });
@@ -240,7 +277,7 @@ describe("authorization_code grant", () => {
 
   it("refuses a mismatched resource with invalid_target and burns no code", async () => {
     await expectError(await POST(form(codeGrant({ resource: "https://evil.example/api/mcp" }))), 400, "invalid_target");
-    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.find).not.toHaveBeenCalled();
   });
 
   it("accepts the MCP resource URL", async () => {
@@ -250,7 +287,7 @@ describe("authorization_code grant", () => {
 
   it("answers an unknown client with 401 invalid_client", async () => {
     await expectError(await POST(form(codeGrant({ client_id: "btoc_nobody" }))), 401, "invalid_client");
-    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.find).not.toHaveBeenCalled();
   });
 
   it("refuses a missing parameter with invalid_request", async () => {
@@ -260,13 +297,7 @@ describe("authorization_code grant", () => {
 
   it("never logs the code, verifier or tokens", async () => {
     const body = await exchange();
-    mocks.claim.mockResolvedValue({
-      status: "reused",
-      issuedTokenId: store.tokens[0].id,
-      clientId: "c1",
-      redirectUri: HOSTED,
-      codeChallenge: s256Challenge(VERIFIER),
-    });
+    store.codes = [codeRow({ usedAt: new Date(), issuedTokenId: store.tokens[0].id })];
     await POST(form(codeGrant()));
     const all = loggedLines().join("\n");
     for (const secret of ["the-code", VERIFIER, body.access_token, body.refresh_token ?? "x"]) {
@@ -337,18 +368,27 @@ describe("throttle", () => {
   });
 
   it("charges a bad or reused code", async () => {
-    mocks.claim.mockResolvedValue({ status: "invalid" });
+    mocks.find.mockResolvedValue(null);
     await exhaust(() => form(codeGrant()), 10);
-    mocks.claim.mockResolvedValue({
-      status: "reused",
-      issuedTokenId: null,
-      clientId: "c1",
-      redirectUri: HOSTED,
-      codeChallenge: s256Challenge("x".repeat(43)),
-    });
+    mocks.find.mockResolvedValue(codeRow({ usedAt: new Date(), codeChallenge: s256Challenge("x".repeat(43)) }));
     await exhaust(() => form(codeGrant()), 10);
-    mocks.claim.mockResolvedValue({ status: "ok", row: codeRow() });
+    mocks.find.mockResolvedValue(codeRow());
     expect(await isThrottled()).toBe(true);
+  });
+
+  it("charges an expired code", async () => {
+    store.codes = [codeRow({ expiresAt: new Date(Date.now() - 1000) })];
+    await exhaust(() => form(codeGrant()), 20);
+    expect(await isThrottled()).toBe(true);
+  });
+
+  it("does not charge a lost race between two correct exchanges", async () => {
+    await POST(form(codeGrant()));
+    mocks.find.mockResolvedValue(codeRow());
+    mocks.consume.mockResolvedValue(false);
+    await exhaust(() => form(codeGrant()), 25);
+    mocks.consume.mockResolvedValue(true);
+    expect(await isThrottled()).toBe(false);
   });
 
   it("checks the budget before any database work", async () => {
@@ -405,7 +445,7 @@ describe("parsing", () => {
           body: params.toString(),
         });
       await expectError(await POST(make()), 400, "invalid_request");
-      expect(mocks.claim).not.toHaveBeenCalled();
+      expect(mocks.find).not.toHaveBeenCalled();
       for (let i = 0; i < 25; i += 1) await POST(make());
       expect((await POST(form(codeGrant()))).status).toBe(200);
     },

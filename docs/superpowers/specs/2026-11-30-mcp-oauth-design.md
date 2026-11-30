@@ -64,7 +64,8 @@ Source: https://claude.com/docs/connectors/building/authentication.md
 - Hosted callback: exactly `https://claude.ai/api/mcp/auth_callback`. A help-center snippet says it
   may move to `https://claude.com/api/mcp/auth_callback`; both are allowed (decided).
 - Claude Code: loopback redirect on an ephemeral port, declared as `http://localhost/callback` and
-  `http://127.0.0.1/callback`; match both with the port ignored.
+  `http://127.0.0.1/callback`; match both with the port ignored. `mcp-remote` and MCP Inspector
+  register `/oauth/callback` instead, so that path is allowed too.
 - Discovery: the 401 must carry `WWW-Authenticate: Bearer resource_metadata="<url>"`. Without it,
   Claude probes `/.well-known/oauth-protected-resource/<mcp-path>` then
   `/.well-known/oauth-protected-resource`.
@@ -132,7 +133,7 @@ Considered in conversation; **A was chosen**.
 3. One row per connection. A refresh swaps the row's secrets in place.
 4. Redirect allowlist: `https://claude.ai/api/mcp/auth_callback` and
    `https://claude.com/api/mcp/auth_callback` (exact), plus `http://localhost` or
-   `http://127.0.0.1` on any port with path exactly `/callback`. Everything else is refused at
+   `http://127.0.0.1` on any port with path exactly `/callback` or `/oauth/callback`. Everything else is refused at
    registration.
 5. Dynamic client registration only; no CIMD.
 6. Allow screen layout: option A (everything on one card) with option C's return-address panel on
@@ -190,7 +191,7 @@ endpoints through the metadata, so the paths are ours to choose.
 
 ### Discovery documents
 
-Protected resource metadata (both paths, identical body, `Cache-Control: public, max-age=3600`):
+Protected resource metadata (both paths, identical body, `Cache-Control: no-store`):
 
 ```json
 {
@@ -255,7 +256,8 @@ A pure function, `isAllowedRedirectUri(uri: string): boolean`:
 - `https://claude.ai/api/mcp/auth_callback` and `https://claude.com/api/mcp/auth_callback`:
   exact string match after parsing (no query, no fragment, default port).
 - Loopback: scheme `http`, hostname exactly `localhost` or `127.0.0.1`, any port (or none), path
-  exactly `/callback`, no query, no fragment, no userinfo.
+  exactly `/callback` or `/oauth/callback` (matching a registered URI compares the path exactly,
+  ignoring only the port), no query, no fragment, no userinfo.
 - Everything else, including `https://localhost`, `[::1]`, `claude.ai.evil.test`, a trailing
   slash or a different path, is refused.
 
@@ -363,8 +365,9 @@ The form posts every authorization parameter plus the person's choices. The hand
 - 32 random bytes, base64url; only the SHA-256 is stored (same approach as `hashMcpToken`).
 - Stored with: client, user, exact `redirect_uri` presented, `code_challenge`, granted scopes,
   chosen expiry days (nullable for Never), `expires_at` = now + 60 s, `used_at`.
-- Single use, enforced by a conditional update (`used_at IS NULL AND expires_at > now()`), so two
-  concurrent exchanges cannot both win.
+- Single use, enforced by a conditional update (`id`, `used_at IS NULL AND expires_at > now()`)
+  that runs only after the client, `redirect_uri` and PKCE checks pass, so two concurrent correct
+  exchanges cannot both win and a wrong attempt never burns the code for the real client.
 
 ### Token endpoint (`POST /api/oauth/token`)
 
@@ -386,20 +389,23 @@ resource URL, else `invalid_target`. Absent is fine.
 
 **`grant_type=authorization_code`** (`client_id`, `code`, `redirect_uri`, `code_verifier`):
 
-1. Claim the code atomically. Not found, expired, or already used is `invalid_grant`.
-2. A code presented a second time is always refused with `invalid_grant`. It revokes the
+1. Look the code up by its hash. Unknown is `invalid_grant`, charged.
+2. A code already used is always refused with `invalid_grant`. It revokes the
    connection it already produced (RFC 6749 section 4.1.2, via the code's `issued_token_id`) only
    after validation (OAuth 2.1 draft section 7.5.3): the presenter must be the code's client,
    send the exact stored `redirect_uri` and a `code_verifier` matching the stored challenge.
    Otherwise nothing is revoked, `oauth_code_reuse` is logged with `revoked: false`, and the
    attempt is charged to the address budget, so someone who merely saw a code cannot disconnect
-   the user. A fresh code presented with the wrong client or a mismatched `redirect_uri` is
-   charged too.
-3. `client_id` and `redirect_uri` must equal what the code was issued for (`redirect_uri`
-   compared exactly, including port).
+   the user.
+3. An expired code is `invalid_grant`, charged, not consumed. `client_id` and `redirect_uri` must
+   equal what the code was issued for (`redirect_uri` compared exactly, including port); a
+   mismatch is `invalid_grant`, charged, and the code is **not** consumed.
 4. `BASE64URL(SHA256(code_verifier))` must equal `code_challenge` (constant-time compare);
-   verifier length 43 to 128 per RFC 7636.
-5. Create the connection's `McpToken` row (see Data model) and record its id on the code.
+   verifier length 43 to 128 per RFC 7636. A failure is `invalid_grant`, charged, and the code
+   is not consumed.
+5. Only when every check passes, consume the code with one conditional update (`id`,
+   `used_at IS NULL`, `expires_at > now`). A count of 0 means a concurrent exchange won: answer
+   `invalid_grant` (uncharged) and revoke nothing. Then create the connection's `McpToken` row (see Data model) and record its id on the code.
 6. Respond:
 
 ```json
@@ -561,7 +567,7 @@ and `oauth_register_throttled`.
 Structured JSON lines in the style of the existing `analytics_request` and
 `mcp_auth_throttle_saturated` events: `oauth_client_registered`, `oauth_register_throttled`,
 `oauth_authorized` (client, scopes, expiry), `oauth_denied`, `oauth_code_reuse`,
-`oauth_refresh_reuse_revoked`. Never log a code, token or verifier.
+`oauth_refresh_reuse_revoked`, `oauth_refresh_reuse_in_grace` (token id only). Never log a code, token or verifier.
 
 ## Testing
 

@@ -23,11 +23,11 @@ vi.mock("@/lib/prisma", () => ({
         where,
         data,
       }: {
-        where: { codeHash: string; usedAt: null; expiresAt: { gt: Date } };
+        where: { id: string; usedAt: null; expiresAt: { gt: Date } };
         data: { usedAt: Date };
       }) => {
         const hit = rows().find(
-          (r) => r.codeHash === where.codeHash && r.usedAt === null && r.expiresAt > where.expiresAt.gt,
+          (r) => r.id === where.id && r.usedAt === null && r.expiresAt > where.expiresAt.gt,
         );
         if (hit) hit.usedAt = data.usedAt;
         return { count: hit ? 1 : 0 };
@@ -38,7 +38,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-import { claimAuthorizationCode, issueAuthorizationCode } from "@/lib/oauth/codes";
+import { consumeAuthorizationCode, findAuthorizationCode, issueAuthorizationCode } from "@/lib/oauth/codes";
 import { sha256Hex } from "@/lib/oauth/secrets";
 
 const input = {
@@ -66,30 +66,40 @@ describe("authorization codes", () => {
     expect(rows()[0].expiresAt.getTime()).toBe(T0.getTime() + 60_000);
   });
 
-  it("claims once, then reports reuse", async () => {
+  it("finds a code without consuming it", async () => {
     vi.useFakeTimers({ now: T0 });
     const code = await issueAuthorizationCode(input);
-    const first = await claimAuthorizationCode(code, new Date(T0.getTime() + 1000));
-    expect(first.status).toBe("ok");
-    rows()[0].issuedTokenId = "tok1";
-    expect(await claimAuthorizationCode(code, new Date(T0.getTime() + 2000))).toEqual({
-      status: "reused",
-      issuedTokenId: "tok1",
-      clientId: "c1",
-      redirectUri: input.redirectUri,
-      codeChallenge: input.codeChallenge,
-    });
+    const row = await findAuthorizationCode(code);
+    expect(row).toMatchObject({ clientId: "c1", redirectUri: input.redirectUri, usedAt: null });
+    expect((await findAuthorizationCode(code))?.usedAt).toBeNull();
   });
 
-  it("treats an expired code as invalid", async () => {
+  it("returns null for an unknown code", async () => {
+    expect(await findAuthorizationCode("nope")).toBeNull();
+  });
+
+  it("consumes once, then refuses", async () => {
     vi.useFakeTimers({ now: T0 });
     const code = await issueAuthorizationCode(input);
-    expect(await claimAuthorizationCode(code, new Date(T0.getTime() + 61_000))).toEqual({
-      status: "invalid",
-    });
+    const row = await findAuthorizationCode(code);
+    expect(await consumeAuthorizationCode(row?.id ?? "", new Date(T0.getTime() + 1000))).toBe(true);
+    expect(await consumeAuthorizationCode(row?.id ?? "", new Date(T0.getTime() + 2000))).toBe(false);
   });
 
-  it("treats an unknown code as invalid", async () => {
-    expect(await claimAuthorizationCode("nope", T0)).toEqual({ status: "invalid" });
+  it("lets exactly one of two concurrent consumes win", async () => {
+    vi.useFakeTimers({ now: T0 });
+    const code = await issueAuthorizationCode(input);
+    const id = (await findAuthorizationCode(code))?.id ?? "";
+    const now = new Date(T0.getTime() + 1000);
+    const wins = await Promise.all([consumeAuthorizationCode(id, now), consumeAuthorizationCode(id, now)]);
+    expect(wins.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("does not consume an expired code", async () => {
+    vi.useFakeTimers({ now: T0 });
+    const code = await issueAuthorizationCode(input);
+    const id = (await findAuthorizationCode(code))?.id ?? "";
+    expect(await consumeAuthorizationCode(id, new Date(T0.getTime() + 61_000))).toBe(false);
+    expect(rows()[0].usedAt).toBeNull();
   });
 });

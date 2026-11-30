@@ -6,18 +6,6 @@ import { newSecret, sha256Hex } from "@/lib/oauth/secrets";
 
 export type CodeRow = OAuthAuthorizationCode;
 
-export type ClaimResult =
-  | { status: "ok"; row: CodeRow }
-  | {
-      status: "reused";
-      issuedTokenId: string | null;
-      /** The code row's bindings, so the caller can prove the presenter before revoking. */
-      clientId: string;
-      redirectUri: string;
-      codeChallenge: string;
-    }
-  | { status: "invalid" };
-
 /** Create a single-use code valid for `OAUTH_LIMITS.codeSeconds`. Only its SHA-256 is stored. */
 export const issueAuthorizationCode = async (input: {
   clientDbId: string;
@@ -43,25 +31,19 @@ export const issueAuthorizationCode = async (input: {
   return code;
 };
 
+/** Look a code up by its hash, without consuming it. Null when unknown. */
+export const findAuthorizationCode = (code: string): Promise<CodeRow | null> =>
+  prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash: sha256Hex(code) } });
+
 /**
- * Redeem a code. One conditional update decides the winner, so two concurrent exchanges cannot
- * both succeed. On a miss, a second read tells a replay (`reused`) from an unknown or expired
- * code (`invalid`).
+ * Consume a code that already passed every check. One conditional update decides the winner, so
+ * two concurrent correct exchanges cannot both succeed: false means another one got there first
+ * (or the code expired in between).
  */
-export const claimAuthorizationCode = async (code: string, now: Date): Promise<ClaimResult> => {
-  const codeHash = sha256Hex(code);
+export const consumeAuthorizationCode = async (id: string, now: Date): Promise<boolean> => {
   const { count } = await prisma.oAuthAuthorizationCode.updateMany({
-    where: { codeHash, usedAt: null, expiresAt: { gt: now } },
+    where: { id, usedAt: null, expiresAt: { gt: now } },
     data: { usedAt: now },
   });
-  const row = await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash } });
-  if (count === 1 && row) return { status: "ok", row };
-  if (row?.usedAt) return {
-      status: "reused",
-      issuedTokenId: row.issuedTokenId,
-      clientId: row.clientId,
-      redirectUri: row.redirectUri,
-      codeChallenge: row.codeChallenge,
-    };
-  return { status: "invalid" };
+  return count === 1;
 };

@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { readClientKey } from "@/lib/mcp/auth-throttle";
 import { parseScopes, type McpScope } from "@/lib/mcp/scopes";
 import { findClient, type OAuthClientSummary } from "@/lib/oauth/clients";
-import { claimAuthorizationCode } from "@/lib/oauth/codes";
+import { consumeAuthorizationCode, findAuthorizationCode, type CodeRow } from "@/lib/oauth/codes";
 import { mcpResourceUrl } from "@/lib/oauth/config";
 import { createConnection, revokeConnection, rotateConnection, tokenLimiter } from "@/lib/oauth/connections";
 import { isValidVerifier, s256Challenge } from "@/lib/oauth/secrets";
@@ -51,8 +51,6 @@ const verifierMatches = (verifier: string, challenge: string): boolean => {
   return presented.length === stored.length && timingSafeEqual(presented, stored);
 };
 
-type ReusedClaim = Extract<Awaited<ReturnType<typeof claimAuthorizationCode>>, { status: "reused" }>;
-
 /**
  * A code presented again. Every reuse is refused, but the connection it produced is revoked only
  * when the presenter proves it holds the code's bindings: the same client, the exact
@@ -62,7 +60,7 @@ type ReusedClaim = Extract<Awaited<ReturnType<typeof claimAuthorizationCode>>, {
  * records its token there is nothing to revoke yet.
  */
 const refuseReusedCode = async (
-  claim: ReusedClaim,
+  claim: CodeRow,
   redirectUri: string,
   verifier: string,
   ctx: Context,
@@ -91,14 +89,16 @@ const exchangeCode = async (fields: Fields, ctx: Context): Promise<Response> => 
     return oauthError("invalid_request", "code, redirect_uri and code_verifier are required.");
   }
 
-  const claim = await claimAuthorizationCode(code, ctx.now);
-  if (claim.status !== "ok") {
-    if (claim.status === "reused") return refuseReusedCode(claim, redirectUri, verifier, ctx);
+  const row = await findAuthorizationCode(code);
+  if (!row) {
     ctx.charge();
     return oauthError("invalid_grant", "The authorization code is invalid or expired.");
   }
-
-  const row = claim.row;
+  if (row.usedAt) return refuseReusedCode(row, redirectUri, verifier, ctx);
+  if (row.expiresAt <= ctx.now) {
+    ctx.charge();
+    return oauthError("invalid_grant", "The authorization code is invalid or expired.");
+  }
   if (row.clientId !== ctx.client.id) {
     ctx.charge();
     return oauthError("invalid_grant", "The authorization code was issued to another client.");
@@ -111,6 +111,11 @@ const exchangeCode = async (fields: Fields, ctx: Context): Promise<Response> => 
   if (!verifierMatches(verifier, row.codeChallenge)) {
     ctx.charge();
     return oauthError("invalid_grant", "code_verifier does not match the code challenge.");
+  }
+  // Consumed only now, so a wrong attempt cannot burn the code the real client still holds. A
+  // lost race is a concurrent correct exchange: refuse it without revoking what the winner made.
+  if (!(await consumeAuthorizationCode(row.id, ctx.now))) {
+    return oauthError("invalid_grant", "The authorization code has already been used.");
   }
 
   const issued = await createConnection({
