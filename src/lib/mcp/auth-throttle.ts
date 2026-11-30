@@ -75,16 +75,6 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
  */
 export const UNKNOWN_CLIENT_KEY = "unknown";
 
-type FailureWindow = { windowStart: number; failures: number };
-
-const windows = new Map<string, FailureWindow>();
-let lastSweepAt = 0;
-let lastSaturationReportAt = 0;
-let untrackedSinceReport = 0;
-
-const hasLapsed = (window: FailureWindow, now: number): boolean =>
-  now - window.windowStart >= FAILURE_WINDOW_MS;
-
 const IPV4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 /** An IPv6 address written with its last 32 bits as a dotted quad (`::ffff:1.2.3.4`). */
@@ -240,110 +230,167 @@ export const readClientKey = (headers: Headers): string => {
   return real && real.length > 0 ? normalizeAddress(real) : UNKNOWN_CLIENT_KEY;
 };
 
-/**
- * Report whether this client has already spent its failure budget.
- *
- * Read-only: it never opens or extends a window, so a client that stops failing stops being
- * tracked when its window lapses. The caller records a failure only once it has one.
- */
-export const authFailureBudget = (
-  key: string,
-  now: number
-): { exhausted: false } | { exhausted: true; retryAfterSeconds: number } => {
-  const window = windows.get(key);
-  if (!window || hasLapsed(window, now)) return { exhausted: false };
-  if (window.failures < MAX_FAILURES_PER_WINDOW) return { exhausted: false };
+type FailureWindow = { windowStart: number; failures: number };
 
-  const resetsAt = window.windowStart + FAILURE_WINDOW_MS;
-  return {
-    exhausted: true,
-    // At least a second: a `Retry-After: 0` reads as "immediately" and restarts the loop.
-    retryAfterSeconds: Math.max(1, Math.ceil((resetsAt - now) / 1000)),
+export type AddressBudget = { exhausted: false } | { exhausted: true; retryAfterSeconds: number };
+
+export type AddressLimiter = {
+  /**
+   * Report whether this client has already spent its budget.
+   *
+   * Read-only: it never opens or extends a window, so a client that stops failing stops being
+   * tracked when its window lapses. The caller records a failure only once it has one.
+   */
+  budget: (key: string, now: number) => AddressBudget;
+  /** Charge one failed attempt, opening a window or restarting a lapsed one as needed. */
+  record: (key: string, now: number) => void;
+  /** Drop all state. For tests, which must not inherit counters from each other. */
+  reset: () => void;
+  /**
+   * How many clients are tracked right now. Exported for the capacity tests, which otherwise
+   * cannot tell a ceiling that holds from one that was never applied -- which is exactly how the
+   * first version of those tests passed with eviction deleted.
+   */
+  size: () => number;
+};
+
+export type AddressLimiterOptions = {
+  /** Names the instance in its saturation log, as `${name}_saturated`. */
+  name: string;
+  windowMs: number;
+  /** Failures per client per window before `budget` reports exhausted. */
+  max: number;
+  /** Distinct clients tracked at once. A bound on memory, not on policy. */
+  maxTracked: number;
+};
+
+/**
+ * Build an independent per-address failure limiter.
+ *
+ * Each instance owns its own window map, sweep clock and saturation report, so two limiters
+ * (this one for `/api/mcp`, another for OAuth registration) never share a count or a budget.
+ */
+export const createAddressLimiter = (options: AddressLimiterOptions): AddressLimiter => {
+  const { name, windowMs, max, maxTracked } = options;
+
+  const windows = new Map<string, FailureWindow>();
+  let lastSweepAt = 0;
+  let lastSaturationReportAt = 0;
+  let untrackedSinceReport = 0;
+
+  const hasLapsed = (window: FailureWindow, now: number): boolean =>
+    now - window.windowStart >= windowMs;
+
+  const budget = (key: string, now: number): AddressBudget => {
+    const window = windows.get(key);
+    if (!window || hasLapsed(window, now)) return { exhausted: false };
+    if (window.failures < max) return { exhausted: false };
+
+    const resetsAt = window.windowStart + windowMs;
+    return {
+      exhausted: true,
+      // At least a second: a `Retry-After: 0` reads as "immediately" and restarts the loop.
+      retryAfterSeconds: Math.max(1, Math.ceil((resetsAt - now) / 1000)),
+    };
   };
-};
 
-/**
- * Decide whether a client not yet tracked can be given a slot.
- *
- * A full map **never gives up a live window**. The obvious policy -- evict the oldest -- is
- * actively harmful here, because the oldest window belongs to whichever client started failing
- * first, which is the flooder. Measured against the first cut of this file: burning the budget
- * and then spraying one failure each from 10,000 fresh addresses returned the flooder to 0 of
- * 20. An attacker could buy an unlimited budget for the price of some cheap extra addresses,
- * which inverts the point of the ceiling.
- *
- * So a new client arriving at saturation simply goes untracked, and its refusal stays a 401. The
- * trade is deliberate and worth stating: under saturation this stops metering *new* addresses,
- * while every address that has already exhausted its budget stays exhausted. Saturation needs
- * 10,000 distinct addresses failing inside one 15-minute window, which is an attack rather than
- * a Sunday, and the attacker gains nothing by causing it.
- *
- * It is reported rather than suffered in silence, at most once per sweep interval. Whoever keeps
- * the map full gets unmetered 401s from fresh addresses for as long as they keep it up, and a
- * ceiling that has quietly stopped applying looks exactly like one that was never reached.
- */
-const admitNewClient = (now: number): boolean => {
-  if (windows.size < MAX_TRACKED_CLIENTS) return true;
+  /**
+   * Decide whether a client not yet tracked can be given a slot.
+   *
+   * A full map **never gives up a live window**. The obvious policy -- evict the oldest -- is
+   * actively harmful here, because the oldest window belongs to whichever client started failing
+   * first, which is the flooder. Measured against the first cut of this file: burning the budget
+   * and then spraying one failure each from 10,000 fresh addresses returned the flooder to 0 of
+   * 20. An attacker could buy an unlimited budget for the price of some cheap extra addresses,
+   * which inverts the point of the ceiling.
+   *
+   * So a new client arriving at saturation simply goes untracked, and its refusal stays a 401. The
+   * trade is deliberate and worth stating: under saturation this stops metering *new* addresses,
+   * while every address that has already exhausted its budget stays exhausted. Saturation needs
+   * 10,000 distinct addresses failing inside one 15-minute window, which is an attack rather than
+   * a Sunday, and the attacker gains nothing by causing it.
+   *
+   * It is reported rather than suffered in silence, at most once per sweep interval. Whoever keeps
+   * the map full gets unmetered 401s from fresh addresses for as long as they keep it up, and a
+   * ceiling that has quietly stopped applying looks exactly like one that was never reached.
+   */
+  const admitNewClient = (now: number): boolean => {
+    if (windows.size < maxTracked) return true;
 
-  if (now - lastSweepAt >= SWEEP_INTERVAL_MS) {
-    for (const [key, window] of windows) {
-      if (hasLapsed(window, now)) windows.delete(key);
+    if (now - lastSweepAt >= SWEEP_INTERVAL_MS) {
+      for (const [key, window] of windows) {
+        if (hasLapsed(window, now)) windows.delete(key);
+      }
+      lastSweepAt = now;
     }
-    lastSweepAt = now;
-  }
 
-  if (windows.size < MAX_TRACKED_CLIENTS) return true;
+    if (windows.size < maxTracked) return true;
 
-  untrackedSinceReport += 1;
-  if (now - lastSaturationReportAt >= SWEEP_INTERVAL_MS) {
-    console.warn(
-      JSON.stringify({
-        event: "mcp_auth_throttle_saturated",
-        trackedClients: windows.size,
-        untrackedSinceReport,
-      })
-    );
-    lastSaturationReportAt = now;
-    untrackedSinceReport = 0;
-  }
+    untrackedSinceReport += 1;
+    if (now - lastSaturationReportAt >= SWEEP_INTERVAL_MS) {
+      console.warn(
+        JSON.stringify({
+          event: `${name}_saturated`,
+          trackedClients: windows.size,
+          untrackedSinceReport,
+        })
+      );
+      lastSaturationReportAt = now;
+      untrackedSinceReport = 0;
+    }
 
-  return false;
-};
+    return false;
+  };
 
-/** Charge one failed attempt, opening a window or restarting a lapsed one as needed. */
-export const recordAuthFailure = (key: string, now: number): void => {
-  const window = windows.get(key);
+  const record = (key: string, now: number): void => {
+    const window = windows.get(key);
 
-  if (window) {
-    if (hasLapsed(window, now)) {
-      // Reusing a slot this key already holds, so capacity is not in question.
-      windows.set(key, { windowStart: now, failures: 1 });
+    if (window) {
+      if (hasLapsed(window, now)) {
+        // Reusing a slot this key already holds, so capacity is not in question.
+        windows.set(key, { windowStart: now, failures: 1 });
+        return;
+      }
+      // Stop counting at the ceiling. The number above it is never read, and letting it climb
+      // through a sustained flood is an unbounded integer for no gain.
+      if (window.failures < max) window.failures += 1;
       return;
     }
-    // Stop counting at the ceiling. The number above it is never read, and letting it climb
-    // through a sustained flood is an unbounded integer for no gain.
-    if (window.failures < MAX_FAILURES_PER_WINDOW) window.failures += 1;
-    return;
-  }
 
-  if (!admitNewClient(now)) return;
-  windows.set(key, { windowStart: now, failures: 1 });
+    if (!admitNewClient(now)) return;
+    windows.set(key, { windowStart: now, failures: 1 });
+  };
+
+  const reset = (): void => {
+    windows.clear();
+    lastSweepAt = 0;
+    lastSaturationReportAt = 0;
+    untrackedSinceReport = 0;
+  };
+
+  return { budget, record, reset, size: () => windows.size };
 };
+
+const mcpAuthThrottle = createAddressLimiter({
+  name: "mcp_auth_throttle",
+  windowMs: FAILURE_WINDOW_MS,
+  max: MAX_FAILURES_PER_WINDOW,
+  maxTracked: MAX_TRACKED_CLIENTS,
+});
+
+/** Whether this client has already spent its failure budget on `/api/mcp`. See `AddressLimiter`. */
+export const authFailureBudget = (key: string, now: number): AddressBudget =>
+  mcpAuthThrottle.budget(key, now);
+
+/** Charge one failed `/api/mcp` authentication attempt. */
+export const recordAuthFailure = (key: string, now: number): void =>
+  mcpAuthThrottle.record(key, now);
 
 /** Drop all state. For tests, which must not inherit counters from each other. */
-export const resetAuthThrottle = (): void => {
-  windows.clear();
-  lastSweepAt = 0;
-  lastSaturationReportAt = 0;
-  untrackedSinceReport = 0;
-};
+export const resetAuthThrottle = (): void => mcpAuthThrottle.reset();
 
-/**
- * How many clients are tracked right now. Exported for the capacity tests, which otherwise
- * cannot tell a ceiling that holds from one that was never applied -- which is exactly how the
- * first version of those tests passed with eviction deleted.
- */
-export const authThrottleSize = (): number => windows.size;
+/** How many clients the `/api/mcp` throttle tracks right now. For the capacity tests. */
+export const authThrottleSize = (): number => mcpAuthThrottle.size();
 
 export const MCP_AUTH_THROTTLE = {
   windowMs: FAILURE_WINDOW_MS,
