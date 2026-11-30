@@ -58,6 +58,15 @@ const guardTarget = (): void => {
   }
 };
 
+/** Read a JSON body, failing with the step name and HTTP status when it is not JSON. */
+const readJson = async <T>(step: string, res: Response): Promise<T> => {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return fail(step, `HTTP ${res.status} answered a body that is not JSON`);
+  }
+};
+
 const url = (path: string): string => new URL(path, BASE_URL).toString();
 
 /** Merge Set-Cookie headers into a name -> value jar. Values are never logged. */
@@ -109,7 +118,7 @@ const login = async (): Promise<Map<string, string>> => {
   const jar = new Map<string, string>();
   const csrfRes = await fetch(url("/api/auth/csrf"));
   absorb(jar, csrfRes);
-  const { csrfToken } = (await csrfRes.json()) as { csrfToken?: string };
+  const { csrfToken } = await readJson<{ csrfToken?: string }>("login", csrfRes);
   expect("login", typeof csrfToken === "string", "no csrf token from /api/auth/csrf");
 
   const res = await fetch(url("/api/auth/callback/credentials"), {
@@ -121,7 +130,7 @@ const login = async (): Promise<Map<string, string>> => {
   await res.body?.cancel();
 
   const session = await fetch(url("/api/auth/session"), { headers: { Cookie: cookieHeader(jar) } });
-  const body = (await session.json()) as { user?: { id?: string } } | null;
+  const body = await readJson<{ user?: { id?: string } } | null>("login", session);
   expect("login", Boolean(body?.user?.id), `no session after sign-in (callback answered ${res.status})`);
   return jar;
 };
@@ -139,9 +148,9 @@ const readConsentCsrf = async (query: URLSearchParams, jar: Map<string, string>)
   return (match as RegExpExecArray)[1];
 };
 
-const tokenRequest = async (fields: Record<string, string>) => {
+const tokenRequest = async (step: string, fields: Record<string, string>) => {
   const res = await fetch(url("/api/oauth/token"), form(fields));
-  const body = (await res.json()) as Record<string, unknown>;
+  const body = await readJson<Record<string, unknown>>(step, res);
   return { status: res.status, body };
 };
 
@@ -151,9 +160,18 @@ const callReadTool = async (accessToken: string): Promise<void> => {
     requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
   });
   try {
-    await client.connect(transport);
+    try {
+      await client.connect(transport);
+    } catch (error) {
+      fail("mcp initialize", error instanceof Error ? error.message : "connect failed");
+    }
     ok("mcp initialize");
-    const result = await client.callTool({ name: "get_category_list", arguments: {} });
+    let result: Awaited<ReturnType<typeof client.callTool>>;
+    try {
+      result = await client.callTool({ name: "get_category_list", arguments: {} });
+    } catch (error) {
+      return fail("mcp read tool", error instanceof Error ? error.message : "callTool failed");
+    }
     expect("mcp read tool", result.isError !== true, "get_category_list returned an error");
     ok("mcp read tool");
   } finally {
@@ -173,9 +191,10 @@ async function run(): Promise<void> {
     (anon.headers.get("www-authenticate") ?? "").includes("resource_metadata="),
     "the 401 carries no resource_metadata challenge",
   );
-  const resourceMeta = (await (await fetch(url("/.well-known/oauth-protected-resource/api/mcp"))).json()) as {
-    resource?: string;
-  };
+  const resourceMeta = await readJson<{ resource?: string }>(
+    "discovery",
+    await fetch(url("/.well-known/oauth-protected-resource/api/mcp")),
+  );
   const resource = resourceMeta.resource;
   expect("discovery", resource === url("/api/mcp"), "protected resource does not match BASE_URL; set NEXTAUTH_URL to it");
   const asRes = await fetch(url("/.well-known/oauth-authorization-server"));
@@ -193,7 +212,7 @@ async function run(): Promise<void> {
       response_types: ["code"],
     }),
   });
-  const registered = (await reg.json()) as { client_id?: string };
+  const registered = await readJson<{ client_id?: string }>("register", reg);
   expect("register", reg.status === 201 && typeof registered.client_id === "string", `register answered ${reg.status}`);
   const clientId = registered.client_id as string;
   ok("register");
@@ -237,7 +256,7 @@ async function run(): Promise<void> {
       expiresInDays: null,
     }),
   });
-  const allowBody = (await allow.json()) as { redirectTo?: string };
+  const allowBody = await readJson<{ redirectTo?: string }>("authorize allow", allow);
   expect("authorize allow", allow.status === 200 && Boolean(allowBody.redirectTo), `consent POST answered ${allow.status}`);
   const redirect = new URL(allowBody.redirectTo as string);
   expect("authorize allow", redirect.origin + redirect.pathname === REDIRECT_URI, "redirectTo is not the registered URI");
@@ -246,7 +265,7 @@ async function run(): Promise<void> {
   expect("authorize allow", Boolean(code), "redirectTo carries no code");
   ok("authorize allow");
 
-  const exchanged = await tokenRequest({
+  const exchanged = await tokenRequest("token exchange", {
     grant_type: "authorization_code",
     code: code as string,
     redirect_uri: REDIRECT_URI,
@@ -264,7 +283,7 @@ async function run(): Promise<void> {
 
   await callReadTool(first.access_token as string);
 
-  const refreshed = await tokenRequest({
+  const refreshed = await tokenRequest("refresh", {
     grant_type: "refresh_token",
     refresh_token: first.refresh_token as string,
     client_id: clientId,
@@ -279,7 +298,7 @@ async function run(): Promise<void> {
 
   expect("old access refused", (await mcpStatus(first.access_token as string)) === 401, "old access token still works");
   ok("old access refused");
-  const replay = await tokenRequest({
+  const replay = await tokenRequest("old refresh refused", {
     grant_type: "refresh_token",
     refresh_token: first.refresh_token as string,
     client_id: clientId,

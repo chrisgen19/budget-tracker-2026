@@ -347,12 +347,13 @@ describe("throttle", () => {
 });
 
 describe("failures", () => {
-  it("answers a thrown error with 500 server_error, uncached, logging only the message", async () => {
+  it("answers a thrown error with 500 server_error, uncached, logging no message text", async () => {
     const spy = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("db down"));
     const res = await POST(form(codeGrant()));
     await expectError(res, 500, "server_error");
     const line = loggedLines().find((l) => l.includes("oauth_token_failed"));
-    expect(JSON.parse(line ?? "{}")).toEqual({ event: "oauth_token_failed", message: "db down" });
+    expect(JSON.parse(line ?? "{}")).toEqual({ event: "oauth_token_failed", name: "Error" });
+    expect(loggedLines().join("\n")).not.toContain("db down");
     expect(loggedLines().join("\n")).not.toContain(VERIFIER);
     spy.mockRestore();
   });

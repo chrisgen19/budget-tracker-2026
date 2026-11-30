@@ -135,4 +135,18 @@ describe("POST /api/oauth/authorize", () => {
     expect(mocks.clientUpdate.mock.calls[0][0].data.lastAuthorizedAt).toBeInstanceOf(Date);
     expect(mocks.userUpdate).not.toHaveBeenCalled();
   });
+
+  it("answers 500 SERVER_ERROR on a thrown Prisma error, logging no message text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.codeCreate.mockRejectedValue(
+      Object.assign(new Error("Unique constraint failed on btoc_secret"), { name: "PrismaClientKnownRequestError", code: "P2002" }),
+    );
+    const res = await post();
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ error: "SERVER_ERROR" });
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({ event: "oauth_authorize_failed", name: "PrismaClientKnownRequestError", code: "P2002" });
+    expect(line).not.toContain("btoc_secret");
+  });
 });

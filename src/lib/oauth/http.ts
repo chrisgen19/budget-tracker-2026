@@ -15,6 +15,21 @@ export type OAuthErrorCode =
   | "temporarily_unavailable"
   | "server_error";
 
+/**
+ * The one logging treatment for an unexpected failure: its type and, for a Prisma error, its code.
+ * Never the message, since Prisma messages embed the query arguments.
+ */
+export const logFailure = (event: string, error: unknown): void => {
+  const code = (error as { code?: unknown } | null)?.code;
+  console.warn(
+    JSON.stringify({
+      event,
+      name: error instanceof Error ? error.name : "unknown",
+      code: typeof code === "string" ? code : undefined,
+    }),
+  );
+};
+
 export type Fields = Record<string, string>;
 
 export const oauthError = (

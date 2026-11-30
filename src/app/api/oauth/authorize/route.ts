@@ -7,6 +7,7 @@ import { TOKEN_EXPIRY_DAYS, tokenExpiryRefusal } from "@/lib/validations";
 import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
 import { authorizeRedirect, validateAuthorizeRequest } from "@/lib/oauth/authorize-request";
 import { issueAuthorizationCode } from "@/lib/oauth/codes";
+import { logFailure } from "@/lib/oauth/http";
 import { verifyConsent } from "@/lib/oauth/consent-csrf";
 
 const MAX_BODY_BYTES = 8 * 1024;
@@ -57,6 +58,15 @@ const toQuery = (p: z.infer<typeof bodySchema>["params"]): URLSearchParams => {
  * a fetch cannot usefully follow a cross-origin redirect to the client.
  */
 export async function POST(request: Request): Promise<Response> {
+  try {
+    return await handleAuthorize(request);
+  } catch (e) {
+    logFailure("oauth_authorize_failed", e);
+    return json({ error: "SERVER_ERROR" }, 500);
+  }
+}
+
+const handleAuthorize = async (request: Request): Promise<Response> => {
   const userId = await getAuthUserId();
   if (typeof userId !== "string") return json({ error: "SESSION_EXPIRED" }, 401);
 
@@ -106,4 +116,4 @@ export async function POST(request: Request): Promise<Response> {
     expiryDays: body.expiresInDays,
   });
   return json({ redirectTo: authorizeRedirect(params.redirectUri, { code, state: params.state }) }, 200);
-}
+};

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { findClient } from "@/lib/oauth/clients";
 import { revokeConnection } from "@/lib/oauth/connections";
-import { NO_STORE, oauthError, readFields } from "@/lib/oauth/http";
+import { NO_STORE, logFailure, oauthError, readFields } from "@/lib/oauth/http";
 import { sha256Hex } from "@/lib/oauth/secrets";
 import { prisma } from "@/lib/prisma";
 
@@ -37,9 +37,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     return await handleRevoke(request);
   } catch (error) {
-    console.warn(
-      JSON.stringify({ event: "oauth_revoke_failed", message: error instanceof Error ? error.message : "unknown" }),
-    );
+    logFailure("oauth_revoke_failed", error);
     return oauthError("server_error", "The revocation request could not be completed.", 500);
   }
 }

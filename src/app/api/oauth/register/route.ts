@@ -5,6 +5,7 @@ import { readClientKey } from "@/lib/mcp/auth-throttle";
 import { findRegistrationProblem } from "@/lib/oauth/registration";
 import { pruneStaleOAuthState, registerLimiter } from "@/lib/oauth/clients";
 import { isAllowedRedirectUri } from "@/lib/oauth/redirect-uris";
+import { logFailure } from "@/lib/oauth/http";
 import { newSecret } from "@/lib/oauth/secrets";
 import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
 
@@ -64,10 +65,7 @@ export async function POST(request: Request): Promise<Response> {
     await pruneStaleOAuthState(new Date(now));
   } catch (error) {
     // The client exists already: failing here would make the caller retry and leave orphans.
-    log("warn", {
-      event: "oauth_prune_failed",
-      message: error instanceof Error ? error.message : "unknown",
-    });
+    logFailure("oauth_prune_failed", error);
   }
 
   log("info", {

@@ -44,7 +44,10 @@ export function ReturnAddressPanel({ redirectUri }: { redirectUri: string }) {
             started it.
           </p>
         ) : (
-          <p className="mt-0.5">Anthropic&apos;s official address for Claude on the web, Desktop and mobile.</p>
+          <p className="mt-0.5">
+            Anthropic&apos;s official address for Claude on the web, Desktop and mobile. Only Allow if you
+            just clicked Connect in Claude.
+          </p>
         )}
       </div>
     </div>

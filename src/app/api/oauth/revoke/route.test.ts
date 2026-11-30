@@ -101,4 +101,15 @@ describe("POST /api/oauth/revoke", () => {
     const res = await call({ token: "btoa_one" });
     expect(res.status).toBe(400);
   });
+
+  it("answers 500 server_error on a thrown error, logging no message text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.findClient.mockRejectedValue(new Error("secret query arg"));
+    const res = await call({ client_id: "btoc_a", token: "btoa_one" });
+    expect(res.status).toBe(500);
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({ event: "oauth_revoke_failed", name: "Error" });
+    expect(line).not.toContain("secret query arg");
+    warn.mockRestore();
+  });
 });

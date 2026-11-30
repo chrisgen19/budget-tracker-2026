@@ -600,6 +600,11 @@ ignores the new tables and columns. No backfill. After the deploy, the manual ch
 the flow fails, static tokens are unaffected and the connector can be added back with an
 `x-api-key` header while it is fixed.
 
+Rollback: the pre-OAuth release ignores `access_expires_at`, so after a code rollback an OAuth
+connection's access token would no longer expire on its hour. Revoke the OAuth connections
+deliberately, against production only on purpose:
+`UPDATE mcp_tokens SET revoked_at = now() WHERE oauth_client_id IS NOT NULL AND revoked_at IS NULL;`
+
 ## Left to the builder
 
 - Module layout inside `src/lib/oauth/` and how the Allow screen shares pieces with

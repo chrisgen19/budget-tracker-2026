@@ -322,8 +322,8 @@ token, and writes still need the write switch turned on in MCP Access. The desig
 [`docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`](docs/superpowers/specs/2026-11-30-mcp-oauth-design.md).
 
 `NEXTAUTH_URL` must be the public origin (it is the OAuth issuer). The static-token paths below
-still work, and remain the way in for Claude Code and `mcp-remote`, or if the connector flow is
-ever unavailable.
+still work and remain an alternative: Claude Code and `mcp-remote` can also use the OAuth loopback
+flow, but a static token is the fallback if the connector flow is ever unavailable.
 
 #### 3. Or mint a token (static credential)
 

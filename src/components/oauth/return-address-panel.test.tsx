@@ -6,6 +6,7 @@ describe("ReturnAddressPanel", () => {
   it("names the Claude host", () => {
     render(<ReturnAddressPanel redirectUri="https://claude.ai/api/mcp/auth_callback" />);
     expect(screen.getByText("Returns to claude.ai")).not.toBeNull();
+    expect(screen.getByText(/Only Allow if you just clicked Connect in Claude\./)).not.toBeNull();
   });
 
   it("names claude.com too", () => {

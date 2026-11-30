@@ -7,7 +7,7 @@ import { claimAuthorizationCode } from "@/lib/oauth/codes";
 import { mcpResourceUrl } from "@/lib/oauth/config";
 import { createConnection, revokeConnection, rotateConnection, tokenLimiter } from "@/lib/oauth/connections";
 import { isValidVerifier, s256Challenge } from "@/lib/oauth/secrets";
-import { NO_STORE, oauthError, readFields, type Fields } from "@/lib/oauth/http";
+import { NO_STORE, logFailure, oauthError, readFields, type Fields } from "@/lib/oauth/http";
 
 /** What one request's handlers share: its clock and a way to charge the address budget. */
 type Context = { now: Date; client: OAuthClientSummary; charge: () => void };
@@ -133,6 +133,9 @@ const handleTokenRequest = async (request: Request): Promise<Response> => {
       "Retry-After": String(budget.retryAfterSeconds),
     });
   }
+  // No re-check before recording: `record` already stops counting at the ceiling, so concurrent
+  // bad requests cannot push it past the limit. The overshoot is bounded by the requests in
+  // flight, each of which charges at most once.
   const charge = () => tokenLimiter.record(clientKey, now.getTime());
 
   const fields = await readFields(request, SINGLE_VALUED);
@@ -160,16 +163,13 @@ const handleTokenRequest = async (request: Request): Promise<Response> => {
 
 /**
  * OAuth 2.1 token endpoint for public clients: code exchange with PKCE, and refresh rotation.
- * A thrown error still answers in OAuth's shape and uncached, logging only its message.
+ * A thrown error still answers in OAuth's shape and uncached, logging only its type and code.
  */
 export async function POST(request: Request): Promise<Response> {
   try {
     return await handleTokenRequest(request);
   } catch (error) {
-    log("warn", {
-      event: "oauth_token_failed",
-      message: error instanceof Error ? error.message : "unknown",
-    });
+    logFailure("oauth_token_failed", error);
     return oauthError("server_error", "The token request could not be completed.", 500);
   }
 }

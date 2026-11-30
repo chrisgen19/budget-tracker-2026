@@ -129,6 +129,7 @@ describe("POST /api/oauth/register", () => {
     const res = await POST(post({ redirect_uris: [HOSTED] }));
     expect(res.status).toBe(201);
     expect(String(warn.mock.calls[0]?.[0])).toContain("oauth_prune_failed");
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain("db down");
     warn.mockRestore();
   });
 
