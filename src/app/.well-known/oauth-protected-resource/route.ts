@@ -6,5 +6,5 @@ export const dynamic = "force-dynamic";
 /** RFC 9728 protected resource metadata, for clients that probe the bare well-known path. */
 export const GET = () =>
   NextResponse.json(protectedResourceMetadata(), {
-    headers: { "Cache-Control": "public, max-age=3600" },
+    headers: { "Cache-Control": "no-store" },
   });

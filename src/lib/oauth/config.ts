@@ -11,11 +11,22 @@ export const OAUTH_LIMITS = {
   registerPerHour: 10,
 } as const;
 
-/** The public origin, without trailing slashes. Doubles as the OAuth issuer identifier. */
+/**
+ * The public origin in canonical form (lower-case host, default port dropped, no trailing
+ * slashes), so the issuer string is the same however NEXTAUTH_URL was typed. Doubles as the
+ * OAuth issuer identifier.
+ */
 export const oauthIssuer = (env: Env = process.env): string => {
   const raw = env.NEXTAUTH_URL?.trim();
   if (!raw) throw new Error("NEXTAUTH_URL is not set");
-  return raw.replace(/\/+$/, "");
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("NEXTAUTH_URL is not a valid URL");
+  }
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path}`;
 };
 
 export const mcpResourceUrl = (env: Env = process.env): string => `${oauthIssuer(env)}/api/mcp`;

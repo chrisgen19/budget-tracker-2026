@@ -7,6 +7,8 @@ describe("isAllowedRedirectUri", () => {
     "https://claude.com/api/mcp/auth_callback",
     "http://localhost:3118/callback",
     "http://127.0.0.1/callback",
+    "http://localhost:3334/oauth/callback",
+    "http://127.0.0.1/oauth/callback",
   ])("accepts %s", (uri) => {
     expect(isAllowedRedirectUri(uri)).toBe(true);
   });
@@ -16,6 +18,9 @@ describe("isAllowedRedirectUri", () => {
     "http://[::1]:3118/callback",
     "http://localhost:3118/callback/",
     "http://localhost:3118/cb",
+    "http://localhost/oauth/callback/",
+    "http://localhost/oauth/cb",
+    "https://localhost/oauth/callback",
     "http://localhost/callback?x=1",
     "http://localhost/callback#f",
     "http://u:p@localhost/callback",
@@ -53,6 +58,11 @@ describe("redirectUriMatches", () => {
     expect(
       redirectUriMatches(["http://localhost:3118/callback"], "http://localhost:4022/callback"),
     ).toBe(true);
+  });
+
+  it("compares the path exactly", () => {
+    expect(redirectUriMatches(["http://localhost:3118/callback"], "http://localhost:3118/oauth/callback")).toBe(false);
+    expect(redirectUriMatches(["http://localhost:3118/oauth/callback"], "http://localhost:4000/oauth/callback")).toBe(true);
   });
 
   it("does not treat localhost and 127.0.0.1 as the same host", () => {

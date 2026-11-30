@@ -15,11 +15,11 @@ describe("OAuth discovery documents", () => {
     vi.unstubAllEnvs();
   });
 
-  it("serves protected resource metadata with a one hour cache", async () => {
+  it("serves protected resource metadata uncached", async () => {
     const res = await getResource();
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/application\/json/);
-    expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual(protectedResourceMetadata());
   });
 
@@ -32,7 +32,7 @@ describe("OAuth discovery documents", () => {
   it("serves authorization server metadata", async () => {
     const res = await getServer();
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual(authorizationServerMetadata());
   });
 });

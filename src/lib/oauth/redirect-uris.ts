@@ -3,7 +3,8 @@ const HOSTED_CALLBACKS: readonly string[] = [
   "https://claude.com/api/mcp/auth_callback",
 ];
 const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1"];
-const LOOPBACK_PATH = "/callback";
+/** `/oauth/callback` is what mcp-remote and MCP Inspector register. */
+const LOOPBACK_PATHS: readonly string[] = ["/callback", "/oauth/callback"];
 
 const parse = (uri: string): URL | null => {
   try {
@@ -19,10 +20,10 @@ const isBare = (url: URL): boolean =>
 const isLoopbackUrl = (url: URL): boolean =>
   url.protocol === "http:" &&
   LOOPBACK_HOSTS.includes(url.hostname) &&
-  url.pathname === LOOPBACK_PATH &&
+  LOOPBACK_PATHS.includes(url.pathname) &&
   isBare(url);
 
-/** True for `http://localhost` or `http://127.0.0.1` on the callback path, any port. */
+/** True for `http://localhost` or `http://127.0.0.1` on `/callback` or `/oauth/callback`, any port. */
 export const isLoopbackRedirect = (uri: string): boolean => {
   const url = parse(uri);
   return url !== null && isLoopbackUrl(url);
@@ -48,8 +49,8 @@ export const isAllowedRedirectUri = (uri: string): boolean => {
 
 /**
  * Authorization-time check: exact match against a registered URI, except that a loopback URI
- * ignores the port (RFC 8252 section 7.3). The host is still compared, so `localhost` and
- * `127.0.0.1` are different.
+ * ignores the port (RFC 8252 section 7.3). The host and the path are still compared, so
+ * `localhost` and `127.0.0.1` are different, and so are `/callback` and `/oauth/callback`.
  */
 export const redirectUriMatches = (registered: readonly string[], presented: string): boolean => {
   if (registered.includes(presented)) return true;
@@ -57,6 +58,6 @@ export const redirectUriMatches = (registered: readonly string[], presented: str
   if (!presentedUrl || !isLoopbackUrl(presentedUrl)) return false;
   return registered.some((uri) => {
     const url = parse(uri);
-    return url !== null && isLoopbackUrl(url) && url.hostname === presentedUrl.hostname;
+    return url !== null && isLoopbackUrl(url) && url.hostname === presentedUrl.hostname && url.pathname === presentedUrl.pathname;
   });
 };

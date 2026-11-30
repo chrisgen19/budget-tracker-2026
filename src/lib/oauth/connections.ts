@@ -136,7 +136,10 @@ const judgeStaleRefresh = async (oldHash: string, clientDbId: string, now: Date)
   if (!row) return { status: "invalid_grant", charge: true };
   if (!isLive(row, clientDbId, now)) return REFUSED;
   const sinceRotation = row.refreshedAt ? now.getTime() - row.refreshedAt.getTime() : Infinity;
-  if (sinceRotation <= OAUTH_LIMITS.refreshReuseGraceMs) return REFUSED;
+  if (sinceRotation <= OAUTH_LIMITS.refreshReuseGraceMs) {
+    console.warn(JSON.stringify({ event: "oauth_refresh_reuse_in_grace", tokenId: row.id }));
+    return REFUSED;
+  }
 
   await revokeConnection(row.id, now);
   console.warn(

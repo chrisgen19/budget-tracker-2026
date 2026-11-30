@@ -323,7 +323,7 @@ token, and writes still need the write switch turned on in MCP Access. The desig
 
 `NEXTAUTH_URL` must be the public origin (it is the OAuth issuer). The static-token paths below
 still work and remain an alternative: Claude Code and `mcp-remote` can also use the OAuth loopback
-flow, but a static token is the fallback if the connector flow is ever unavailable.
+flow (redirect path `/callback` or `/oauth/callback`), but a static token is the fallback if the connector flow is ever unavailable.
 
 #### 3. Or mint a token (static credential)
 

@@ -20,6 +20,15 @@ describe("oauth config", () => {
     expect(oauthIssuer({ NEXTAUTH_URL: "https://b.test///" })).toBe("https://b.test");
   });
 
+  it("canonicalises the origin", () => {
+    expect(oauthIssuer({ NEXTAUTH_URL: "https://Budget.Example.test:443/" })).toBe("https://budget.example.test");
+    expect(oauthIssuer({ NEXTAUTH_URL: "https://b.test/base//" })).toBe("https://b.test/base");
+  });
+
+  it("throws when NEXTAUTH_URL is not a URL", () => {
+    expect(() => oauthIssuer({ NEXTAUTH_URL: "not a url" })).toThrow("NEXTAUTH_URL is not a valid URL");
+  });
+
   it("throws when NEXTAUTH_URL is blank or missing", () => {
     expect(() => oauthIssuer({})).toThrow("NEXTAUTH_URL is not set");
     expect(() => oauthIssuer({ NEXTAUTH_URL: "  " })).toThrow("NEXTAUTH_URL is not set");

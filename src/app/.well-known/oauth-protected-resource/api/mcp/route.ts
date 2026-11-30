@@ -10,5 +10,5 @@ export const dynamic = "force-dynamic";
  */
 export const GET = () =>
   NextResponse.json(protectedResourceMetadata(), {
-    headers: { "Cache-Control": "public, max-age=3600" },
+    headers: { "Cache-Control": "no-store" },
   });

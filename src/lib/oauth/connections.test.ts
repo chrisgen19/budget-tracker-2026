@@ -168,7 +168,11 @@ describe("rotateConnection", () => {
       charge: false,
     });
     expect(tokens()[0].revokedAt).toBeNull();
-    expect(warn).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const graceLine = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(graceLine)).toEqual({ event: "oauth_refresh_reuse_in_grace", tokenId: tokens()[0].id });
+    expect(graceLine).not.toContain(first.refreshToken);
+    warn.mockClear();
 
     expect(await rotateConnection(first.refreshToken, "c1", at(61_000))).toEqual({
       status: "invalid_grant",
