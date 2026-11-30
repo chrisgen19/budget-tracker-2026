@@ -123,6 +123,15 @@ describe("POST /api/oauth/register", () => {
     expect(mocks.prune.mock.calls[0][0]).toBeInstanceOf(Date);
   });
 
+  it("still answers 201 when the prune fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.prune.mockRejectedValue(new Error("db down"));
+    const res = await POST(post({ redirect_uris: [HOSTED] }));
+    expect(res.status).toBe(201);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("oauth_prune_failed");
+    warn.mockRestore();
+  });
+
   it("logs registration and throttling without secrets or full redirect URIs", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

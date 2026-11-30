@@ -28,7 +28,11 @@ describe("pruneStaleOAuthState", () => {
   it("deletes only clients older than 24h with no tokens", async () => {
     await pruneStaleOAuthState(NOW);
     expect(mocks.clientDeleteMany).toHaveBeenCalledWith({
-      where: { createdAt: { lt: DAY_AGO }, tokens: { none: {} } },
+      where: {
+        createdAt: { lt: DAY_AGO },
+        tokens: { none: {} },
+        codes: { none: { expiresAt: { gt: NOW } } },
+      },
     });
   });
 

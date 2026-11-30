@@ -60,7 +60,15 @@ export async function POST(request: Request): Promise<Response> {
   const created = await prisma.oAuthClient.create({
     data: { clientId: newSecret("btoc_"), clientName, redirectUris },
   });
-  await pruneStaleOAuthState(new Date(now));
+  try {
+    await pruneStaleOAuthState(new Date(now));
+  } catch (error) {
+    // The client exists already: failing here would make the caller retry and leave orphans.
+    log("warn", {
+      event: "oauth_prune_failed",
+      message: error instanceof Error ? error.message : "unknown",
+    });
+  }
 
   log("info", {
     event: "oauth_client_registered",

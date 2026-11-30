@@ -21,7 +21,12 @@ export const registerLimiter = createAddressLimiter({
 export const pruneStaleOAuthState = async (now: Date): Promise<void> => {
   const cutoff = new Date(now.getTime() - OAUTH_LIMITS.unusedClientMaxAgeMs);
   await prisma.oAuthClient.deleteMany({
-    where: { createdAt: { lt: cutoff }, tokens: { none: {} } },
+    where: {
+      createdAt: { lt: cutoff },
+      tokens: { none: {} },
+      // A client mid-authorization holds a live code, and deleting it would cascade to the code.
+      codes: { none: { expiresAt: { gt: now } } },
+    },
   });
   await prisma.oAuthAuthorizationCode.deleteMany({ where: { expiresAt: { lt: cutoff } } });
 };
