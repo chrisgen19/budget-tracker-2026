@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createBudgetMcpServer } from "@/lib/mcp/server";
 import { authenticateMcpRequest, type McpAuthFailure } from "@/lib/mcp/tokens";
+import { protectedResourceMetadataUrl } from "@/lib/oauth/config";
 import { MAX_BASE64_LENGTH } from "@/lib/receipt-limits";
 import { overBodySizeLimit, readJsonWithinLimit } from "@/lib/request-size";
 
@@ -39,47 +40,24 @@ const JSONRPC_INVALID_REQUEST = -32600;
 const MAX_MCP_BODY_BYTES = MAX_BASE64_LENGTH + 2 * 1024 * 1024;
 
 /**
- * The 401 challenge, deliberately **not** `Bearer`. A hedge, not a fix.
+ * The 401 challenge: a `Bearer` challenge whose `resource_metadata` points at this server's
+ * RFC 9728 protected resource document, which in turn names the OAuth authorization server. That
+ * is how a client such as Claude discovers where to send the user to grant access.
  *
- * `WWW-Authenticate: Bearer` is RFC 6750's OAuth challenge rather than a neutral "send a token".
- * claude.ai's connector answered this endpoint's 401 by attempting dynamic client registration
- * against a `/register` that 404s (see the handler comment below, and #123), and reported the
- * dead end as "Couldn't register with this connector's sign-in service" for a credential that
- * had merely expired. A user reading that message re-runs a sign-in that cannot work rather than
- * re-minting the token that would.
+ * It is one value for **every** auth failure: anonymous, unknown, revoked or expired token. It
+ * must not vary by reason, because a different challenge for "revoked" than for "no such token"
+ * would confirm to an unauthenticated caller that the token it presented is real. There is no
+ * `scope` parameter, so a client requests the full `scopes_supported` list.
  *
- * **What is and is not established.** The MCP SDK's client (checked against 1.30.0,
- * `client/streamableHttp.js`) enters its OAuth flow on *any* 401 when it was given an
- * `authProvider`; it reads the challenge only afterwards, and only a `Bearer` one, to pull out
- * `resource_metadata` and `scope` (`extractWWWAuthenticateParams` in `client/auth.js`). So this
- * header does **not** stop such a client: `mcp-remote` supplies a provider, and an expired
- * `x-api-key` through it still goes 401, discovery, `/register`. Whether claude.ai's own client
- * keyed on the `Bearer` scheme is **unverified**, since its client is not open source and the
- * original attribution to this header was an inference from the symptom. The change is kept
- * because it withholds the one signal (`Bearer`) that a client reading the scheme acts on, stays
- * RFC-conformant, and costs nothing, not because it is known to cure the connector error. The
- * remedy for that error is still to re-mint the token (README, **Profile → MCP Access**).
+ * Computed per request rather than at import time, since it derives from `NEXTAUTH_URL` and the
+ * environment is read when the request arrives. It throws if that is unset; there is no fallback
+ * origin, because a challenge naming the wrong host is worse than a loud failure.
  *
- * Two alternatives were considered and rejected:
- *
- * - **Serving `/.well-known/oauth-protected-resource`** (RFC 9728). That document exists to point
- *   a client at the authorization servers protecting a resource, and there are none. Published
- *   without `authorization_servers` it tells a client nothing and invites the legacy fallback --
- *   discovery at the resource origin, 404, registration -- so the cascade survives; published
- *   *with* one it would name a server that does not exist.
- * - **Omitting the header.** RFC 9110 15.5.2 makes it mandatory on a 401, and a challenge is the
- *   one place a response can say how to authenticate at all.
- *
- * So the scheme changes instead: the 401 stays conformant, and `ApiKey` plus the header name says
- * what this endpoint actually accepts. `x-api-key` is named rather than `authorization` because
- * it is the one that works in every client (`Authorization` is still accepted;
- * `authenticateMcpRequest` prefers it when both arrive).
- *
- * It applies to **every** auth failure, not just a missing credential. An invalid, revoked or
- * expired token returns the same 401, and expiry is the likely way a working connector breaks --
- * write tokens are capped at `MAX_WRITE_TOKEN_EXPIRY_DAYS`.
+ * This replaced an `ApiKey` challenge that existed only while no authorization server did. The
+ * history and reasoning are in the "The 401 challenge" section of
+ * `docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`.
  */
-const WWW_AUTHENTICATE = 'ApiKey realm="budgettracker", header="x-api-key"';
+const wwwAuthenticate = () => `Bearer resource_metadata="${protectedResourceMetadataUrl()}"`;
 
 /** A JSON-RPC error envelope. An MCP client parses these, not a framework error page. */
 const jsonRpcError = (status: number, code: number, message: string) =>
@@ -94,7 +72,7 @@ const jsonRpcError = (status: number, code: number, message: string) =>
  *
  * "Invalid or missing MCP token" is the whole report a client gets. Whether a given client shows
  * it or starts an OAuth flow first depends on that client, not on this response (see
- * `WWW_AUTHENTICATE`).
+ * `wwwAuthenticate`).
  */
 const unauthorized = (failure: McpAuthFailure) => {
   if (failure.reason === "RATE_LIMITED") {
@@ -124,7 +102,7 @@ const unauthorized = (failure: McpAuthFailure) => {
     },
     {
       status: 401,
-      headers: { "WWW-Authenticate": WWW_AUTHENTICATE },
+      headers: { "WWW-Authenticate": wwwAuthenticate() },
     }
   );
 };

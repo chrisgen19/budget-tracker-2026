@@ -270,7 +270,7 @@ const findPresentedToken = async (presented: string) => {
  * Failure reasons are distinguished for logging, but callers must render every non-rate-limit
  * failure as a bare 401: telling an unauthenticated caller that its token exists but is revoked
  * confirms the token is real. That includes the `WWW-Authenticate` challenge, which is one
- * constant for every reason (`WWW_AUTHENTICATE` in `src/app/api/mcp/route.ts`) and must not be
+ * constant for every reason (`wwwAuthenticate` in `src/app/api/mcp/route.ts`) and must not be
  * varied by `reason` -- it would leak the same distinction the body withholds.
  */
 export const authenticateMcpRequest = async (

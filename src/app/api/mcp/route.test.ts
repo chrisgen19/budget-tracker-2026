@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BASE64_LENGTH } from "@/lib/receipt-limits";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +19,7 @@ vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => (
 }));
 
 import { DELETE, POST } from "@/app/api/mcp/route";
+import { protectedResourceMetadataUrl } from "@/lib/oauth/config";
 
 /** The ceiling the route derives: a full-size base64 image plus envelope headroom. */
 const LIMIT = MAX_BASE64_LENGTH + 2 * 1024 * 1024;
@@ -70,6 +71,10 @@ const declaredRequest = (body: unknown) => {
 };
 
 describe("POST /api/mcp body ceiling", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authenticateMcpRequest.mockResolvedValue({
@@ -170,6 +175,7 @@ describe("POST /api/mcp body ceiling", () => {
   });
 
   it("refuses an unauthenticated request before reading anything", async () => {
+    vi.stubEnv("NEXTAUTH_URL", "https://budget.example.test");
     mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "INVALID" } });
 
     const request = declaredRequest(call("get_budget_overview", {}));
@@ -182,41 +188,36 @@ describe("POST /api/mcp body ceiling", () => {
 });
 
 /**
- * The 401 challenge must not advertise OAuth.
- *
- * `WWW-Authenticate: Bearer` is RFC 6750's OAuth challenge, which this app is not an
- * authorization server for. These tests pin the **header value** and nothing about how a client
- * reacts to it: the MCP SDK's client enters its OAuth flow on any 401 when it has an
- * `authProvider`, so a bridge such as `mcp-remote` can still reach `/register` whatever this says.
- * See `WWW_AUTHENTICATE` in `route.ts`. The original connector error ("Couldn't register with
- * this connector's sign-in service", for a credential that had merely expired) is remedied by
- * re-minting the token, not by this header.
+ * The 401 challenge points at the OAuth protected resource metadata, and is the same string for
+ * every failure reason, so it cannot reveal which one applied. See `wwwAuthenticate` in `route.ts`.
  */
 describe("POST /api/mcp 401 challenge", () => {
-  const EXPECTED = 'ApiKey realm="budgettracker", header="x-api-key"';
+  const EXPECTED = `Bearer resource_metadata="${"https://budget.example.test"}/.well-known/oauth-protected-resource/api/mcp"`;
 
   beforeEach(() => {
+    vi.stubEnv("NEXTAUTH_URL", "https://budget.example.test");
     vi.clearAllMocks();
     mocks.findUnique.mockResolvedValue({ timezoneOffset: -480, mcpWritesEnabledUntil: null });
     mocks.createBudgetMcpServer.mockReturnValue({ connect: mocks.connect });
     mocks.handleRequest.mockResolvedValue(new Response("{}", { status: 200 }));
   });
 
-  it("does not advertise bearer auth", async () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("points the challenge at the protected resource metadata", async () => {
     mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "MISSING" } });
 
     const response = await POST(postRequest(call("get_budget_overview", {})));
     const challenge = response.headers.get("www-authenticate");
 
     expect(response.status).toBe(401);
-    // The assertion that fails if the scheme is put back, however the rest is spelled.
-    expect(challenge).not.toMatch(/bearer/i);
+    expect(challenge).toBe(`Bearer resource_metadata="${protectedResourceMetadataUrl()}"`);
     expect(challenge).toBe(EXPECTED);
   });
 
   it("still carries a challenge, which RFC 9110 requires on a 401", async () => {
-    // Dropping the header was the other candidate fix. A 401 must say how to authenticate, so
-    // the scheme changed instead of disappearing.
     mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "MISSING" } });
 
     const response = await POST(postRequest(call("get_budget_overview", {})));
@@ -224,18 +225,10 @@ describe("POST /api/mcp 401 challenge", () => {
     expect(response.headers.has("www-authenticate")).toBe(true);
   });
 
-  it("names the header a client should send, so the challenge is actionable", async () => {
-    mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "MISSING" } });
-
-    const response = await POST(postRequest(call("get_budget_overview", {})));
-
-    expect(response.headers.get("www-authenticate")).toContain('header="x-api-key"');
-  });
-
   // Expiry and revocation are how a *working* connector breaks -- write tokens are capped at 90
   // days -- so a fix that only covered a missing credential would miss the real case.
   it.each(["MISSING", "INVALID", "REVOKED", "EXPIRED"] as const)(
-    "sends the same non-OAuth challenge for a %s credential",
+    "sends the same challenge for a %s credential",
     async (reason) => {
       mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason } });
 
