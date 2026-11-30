@@ -28,10 +28,15 @@ export const isLoopbackRedirect = (uri: string): boolean => {
   return url !== null && isLoopbackUrl(url);
 };
 
-/** The registration-time allowlist: Claude's two hosted callbacks, or a loopback callback. */
+/**
+ * The registration-time allowlist: Claude's two hosted callbacks, or a loopback callback. The raw
+ * string must already be in canonical form (`new URL(uri).href === uri`), because the URI is
+ * stored exactly as received and later compared by string: the parser would otherwise let
+ * whitespace, an upper-case host, an explicit default port or dot segments through.
+ */
 export const isAllowedRedirectUri = (uri: string): boolean => {
   const url = parse(uri);
-  if (!url) return false;
+  if (!url || url.href !== uri) return false;
   if (isLoopbackUrl(url)) return true;
   return (
     url.protocol === "https:" &&

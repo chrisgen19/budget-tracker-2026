@@ -26,6 +26,14 @@ describe("isAllowedRedirectUri", () => {
     "https://claude.ai/api/mcp/auth_callback#f",
     "not a url",
     "",
+    "https://claude.ai/api/mcp/auth_callback\n",
+    "https://claude.ai/api/mcp/auth_callback ",
+    " https://claude.ai/api/mcp/auth_callback",
+    "https://CLAUDE.AI/api/mcp/auth_callback",
+    "https://claude.ai:443/api/mcp/auth_callback",
+    "http://localhost/x/../callback",
+    "http://localhost/%63allback",
+    "http://localhost./callback",
   ])("refuses %s", (uri) => {
     expect(isAllowedRedirectUri(uri)).toBe(false);
   });

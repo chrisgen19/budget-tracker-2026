@@ -1,0 +1,83 @@
+import { NextResponse } from "next/server";
+import { OAuthClientMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { prisma } from "@/lib/prisma";
+import { readClientKey } from "@/lib/mcp/auth-throttle";
+import { findRegistrationProblem } from "@/lib/oauth/registration";
+import { pruneStaleOAuthState, registerLimiter } from "@/lib/oauth/clients";
+import { isAllowedRedirectUri } from "@/lib/oauth/redirect-uris";
+import { newSecret } from "@/lib/oauth/secrets";
+import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
+
+const MAX_BODY_BYTES = 8 * 1024;
+const MAX_NAME_LENGTH = 100;
+const DEFAULT_NAME = "Unnamed app";
+
+const refuse = (error: "invalid_redirect_uri" | "invalid_client_metadata", description: string) =>
+  NextResponse.json(
+    { error, error_description: description },
+    { status: 400, headers: { "Cache-Control": "no-store" } },
+  );
+
+/** Hosts only: the full URIs are not logged. */
+const hostsOf = (uris: string[]): string[] => uris.map((uri) => new URL(uri).host);
+
+const log = (level: "info" | "warn", fields: Record<string, unknown>): void => {
+  console[level](JSON.stringify(fields));
+};
+
+/** RFC 7591 dynamic client registration. Public clients only, so no secret is ever issued. */
+export async function POST(request: Request): Promise<Response> {
+  const now = Date.now();
+  const clientKey = readClientKey(request.headers);
+
+  const budget = registerLimiter.budget(clientKey, now);
+  if (budget.exhausted) {
+    log("warn", { event: "oauth_register_throttled", clientKey });
+    return NextResponse.json(
+      { error: "temporarily_unavailable", error_description: "Too many registrations. Try again later." },
+      { status: 429, headers: { "Retry-After": String(budget.retryAfterSeconds), "Cache-Control": "no-store" } },
+    );
+  }
+  registerLimiter.record(clientKey, now);
+
+  let parsed: Awaited<ReturnType<typeof readJsonWithinLimit>>;
+  try {
+    parsed = await readJsonWithinLimit(request, MAX_BODY_BYTES);
+  } catch {
+    return refuse("invalid_client_metadata", "The request body is not valid JSON.");
+  }
+  if (!parsed.ok) return bodyTooLargeResponse();
+
+  const problem = findRegistrationProblem(parsed.value, isAllowedRedirectUri);
+  if (problem) return refuse(problem.error, problem.description);
+
+  const metadata = OAuthClientMetadataSchema.safeParse(parsed.value);
+  if (!metadata.success) return refuse("invalid_client_metadata", "The client metadata is malformed.");
+
+  // Stored exactly as received: they passed the canonical-form check above.
+  const redirectUris = metadata.data.redirect_uris;
+  const clientName = (metadata.data.client_name ?? "").trim().slice(0, MAX_NAME_LENGTH) || DEFAULT_NAME;
+  const created = await prisma.oAuthClient.create({
+    data: { clientId: newSecret("btoc_"), clientName, redirectUris },
+  });
+  await pruneStaleOAuthState(new Date(now));
+
+  log("info", {
+    event: "oauth_client_registered",
+    clientName,
+    redirectHosts: hostsOf(redirectUris),
+    clientKey,
+  });
+  return NextResponse.json(
+    {
+      client_id: created.clientId,
+      client_id_issued_at: Math.floor(created.createdAt.getTime() / 1000),
+      client_name: created.clientName,
+      redirect_uris: created.redirectUris,
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    },
+    { status: 201, headers: { "Cache-Control": "no-store" } },
+  );
+}
