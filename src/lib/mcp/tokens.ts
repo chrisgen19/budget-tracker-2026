@@ -11,8 +11,15 @@ const TOKEN_PREFIX = "btmcp_";
  *  SHA-256 rather than a password KDF (see the `McpToken` model comment). */
 const TOKEN_BYTES = 32;
 
-/** How much of the plaintext is kept in the clear so the UI can identify a token later. */
-const PREFIX_KEEP = TOKEN_PREFIX.length + 6;
+/** Characters kept past the type prefix, so the UI can identify a token it can never show again. */
+const PREFIX_EXTRA_CHARS = 6;
+
+/**
+ * The `prefix` column for a token: its type prefix (`btmcp_`, `btoa_`) plus six characters of the
+ * random part. Shared with OAuth connection rows so both kinds follow one rule.
+ */
+export const tokenDisplayPrefix = (token: string, typePrefix: string): string =>
+  token.slice(0, typePrefix.length + PREFIX_EXTRA_CHARS);
 
 /** Fixed-window rate limit, per token.
  *
@@ -118,7 +125,7 @@ export const mintMcpToken = async (params: {
     data: {
       userId: params.userId,
       name: params.name,
-      prefix: token.slice(0, PREFIX_KEEP),
+      prefix: tokenDisplayPrefix(token, TOKEN_PREFIX),
       tokenHash: hashMcpToken(token),
       scopes: params.scopes,
       source: params.source ?? "MCP",
