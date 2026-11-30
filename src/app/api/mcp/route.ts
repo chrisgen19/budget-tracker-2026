@@ -50,14 +50,23 @@ const MAX_MCP_BODY_BYTES = MAX_BASE64_LENGTH + 2 * 1024 * 1024;
  * `scope` parameter, so a client requests the full `scopes_supported` list.
  *
  * Computed per request rather than at import time, since it derives from `NEXTAUTH_URL` and the
- * environment is read when the request arrives. It throws if that is unset; there is no fallback
- * origin, because a challenge naming the wrong host is worse than a loud failure.
+ * environment is read when the request arrives. If that is unset it answers the plain `Bearer`
+ * challenge and logs `mcp_challenge_issuer_missing`, never a 500 on a 401; there is no fallback
+ * origin, because a challenge naming the wrong host is worse. Discovery routes still throw.
  *
  * This replaced an `ApiKey` challenge that existed only while no authorization server did. The
  * history and reasoning are in the "The 401 challenge" section of
  * `docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`.
  */
-const wwwAuthenticate = () => `Bearer resource_metadata="${protectedResourceMetadataUrl()}"`;
+const wwwAuthenticate = (): string => {
+  try {
+    return `Bearer resource_metadata="${protectedResourceMetadataUrl()}"`;
+  } catch {
+    // Issuer unset: a 401 must stay a 401, so fall back to the plain challenge.
+    console.warn(JSON.stringify({ event: "mcp_challenge_issuer_missing" }));
+    return "Bearer";
+  }
+};
 
 /** A JSON-RPC error envelope. An MCP client parses these, not a framework error page. */
 const jsonRpcError = (status: number, code: number, message: string) =>
@@ -108,11 +117,9 @@ const unauthorized = (failure: McpAuthFailure) => {
 };
 
 /**
- * Remote MCP endpoint, authenticated by a static bearer token minted in Profile > Settings.
- *
- * Deliberately *not* an OAuth 2.1 authorization server (see #123 for why). It therefore needs a
- * client that can send a request header: Claude Desktop and Claude Code always, and claude.ai
- * web/mobile wherever request-header authentication is enabled for the account.
+ * Remote MCP endpoint. Accepts static `btmcp_` tokens minted in Profile > Settings, and OAuth
+ * access tokens (`btoa_`) issued by this app's own authorization server (see
+ * `docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`).
  *
  * Accepts the credential as `Authorization: Bearer <token>` or `X-Api-Key: <token>`. The latter
  * is not redundant: clients that own the `Authorization` header for OAuth either refuse to let

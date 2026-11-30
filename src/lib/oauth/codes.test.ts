@@ -75,6 +75,9 @@ describe("authorization codes", () => {
     expect(await claimAuthorizationCode(code, new Date(T0.getTime() + 2000))).toEqual({
       status: "reused",
       issuedTokenId: "tok1",
+      clientId: "c1",
+      redirectUri: input.redirectUri,
+      codeChallenge: input.codeChallenge,
     });
   });
 

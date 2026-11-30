@@ -5,9 +5,9 @@ import { readClientKey } from "@/lib/mcp/auth-throttle";
 import { findRegistrationProblem } from "@/lib/oauth/registration";
 import { pruneStaleOAuthState, registerLimiter } from "@/lib/oauth/clients";
 import { isAllowedRedirectUri } from "@/lib/oauth/redirect-uris";
-import { logFailure } from "@/lib/oauth/http";
+import { logFailure, oauthError } from "@/lib/oauth/http";
 import { newSecret } from "@/lib/oauth/secrets";
-import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
+import { readJsonWithinLimit } from "@/lib/request-size";
 
 const MAX_BODY_BYTES = 8 * 1024;
 const MAX_NAME_LENGTH = 100;
@@ -28,6 +28,15 @@ const log = (level: "info" | "warn", fields: Record<string, unknown>): void => {
 
 /** RFC 7591 dynamic client registration. Public clients only, so no secret is ever issued. */
 export async function POST(request: Request): Promise<Response> {
+  try {
+    return await handleRegister(request);
+  } catch (error) {
+    logFailure("oauth_register_failed", error);
+    return oauthError("server_error", "The registration could not be completed.", 500);
+  }
+}
+
+const handleRegister = async (request: Request): Promise<Response> => {
   const now = Date.now();
   const clientKey = readClientKey(request.headers);
 
@@ -47,7 +56,12 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return refuse("invalid_client_metadata", "The request body is not valid JSON.");
   }
-  if (!parsed.ok) return bodyTooLargeResponse();
+  if (!parsed.ok) {
+    return NextResponse.json(
+      { error: "invalid_client_metadata", error_description: "Client metadata is larger than 8 KB." },
+      { status: 413, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 
   const problem = findRegistrationProblem(parsed.value, isAllowedRedirectUri);
   if (problem) return refuse(problem.error, problem.description);
@@ -86,4 +100,4 @@ export async function POST(request: Request): Promise<Response> {
     },
     { status: 201, headers: { "Cache-Control": "no-store" } },
   );
-}
+};

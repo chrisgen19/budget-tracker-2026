@@ -217,6 +217,20 @@ describe("POST /api/mcp 401 challenge", () => {
     expect(challenge).toBe(EXPECTED);
   });
 
+  it("answers a plain Bearer challenge, not a 500, when NEXTAUTH_URL is unset", async () => {
+    vi.stubEnv("NEXTAUTH_URL", "");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "MISSING" } });
+
+    const response = await POST(postRequest(call("get_budget_overview", {})));
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe("Bearer");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({ event: "mcp_challenge_issuer_missing" });
+    warn.mockRestore();
+  });
+
   it("still carries a challenge, which RFC 9110 requires on a 401", async () => {
     mocks.authenticateMcpRequest.mockResolvedValue({ ok: false, failure: { reason: "MISSING" } });
 

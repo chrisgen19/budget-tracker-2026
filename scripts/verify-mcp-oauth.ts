@@ -47,8 +47,13 @@ const expect = (step: string, condition: boolean, detail: string): void => {
 };
 
 const guardTarget = (): void => {
-  const host = new URL(BASE_URL).hostname;
+  const { hostname: host, protocol } = new URL(BASE_URL);
   const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(host);
+  // Plain http is for this machine only, whatever ALLOW_REMOTE says: it would send the password in clear.
+  if (protocol !== "https:" && !(protocol === "http:" && local)) {
+    console.error(`FAIL guard: BASE_URL must be https unless its host is local (got ${protocol}//${host}).`);
+    process.exit(1);
+  }
   if (!local && process.env.ALLOW_REMOTE !== "1") {
     console.error(
       `FAIL guard: BASE_URL host "${host}" is not local. This script writes a connection to the ` +

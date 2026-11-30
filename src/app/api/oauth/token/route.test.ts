@@ -197,24 +197,45 @@ describe("authorization_code grant", () => {
     await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
   });
 
-  it("revokes the connection a reused code produced and logs oauth_code_reuse", async () => {
-    await exchange();
-    const tokenId = store.tokens[0].id;
-    mocks.claim.mockResolvedValue({ status: "reused", issuedTokenId: tokenId });
-    await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
-    expect(store.tokens[0].revokedAt).toBeInstanceOf(Date);
-    const line = loggedLines().find((l) => l.includes("oauth_code_reuse"));
-    expect(line).toBeDefined();
-    expect(JSON.parse(line ?? "{}")).toMatchObject({ revoked: true, tokenId, presentingClientId: "c1" });
-  });
+  describe("a reused code", () => {
+    const reused = (tokenId: string | null, over: Record<string, unknown> = {}) => ({
+      status: "reused",
+      issuedTokenId: tokenId,
+      clientId: "c1",
+      redirectUri: HOSTED,
+      codeChallenge: s256Challenge(VERIFIER),
+      ...over,
+    });
+    const reuseLine = () => JSON.parse(loggedLines().find((l) => l.includes("oauth_code_reuse")) ?? "{}");
 
-  it("answers a reuse inside the race window without revoking anything (R6)", async () => {
-    await exchange();
-    mocks.claim.mockResolvedValue({ status: "reused", issuedTokenId: null });
-    await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
-    expect(store.tokens[0].revokedAt).toBeNull();
-    const line = loggedLines().find((l) => l.includes("oauth_code_reuse"));
-    expect(JSON.parse(line ?? "{}")).toMatchObject({ revoked: false });
+    it("revokes the connection when client, redirect_uri and verifier all match", async () => {
+      await exchange();
+      const tokenId = store.tokens[0].id;
+      mocks.claim.mockResolvedValue(reused(tokenId as string));
+      await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
+      expect(store.tokens[0].revokedAt).toBeInstanceOf(Date);
+      expect(reuseLine()).toMatchObject({ revoked: true, tokenId, presentingClientId: "c1" });
+    });
+
+    it.each([
+      ["client", () => codeGrant({ client_id: "btoc_two" })],
+      ["redirect_uri", () => codeGrant({ redirect_uri: LOOPBACK })],
+      ["verifier", () => codeGrant({ code_verifier: "w".repeat(43) })],
+    ])("refuses without revoking when the %s does not match", async (_label, fields) => {
+      await exchange();
+      mocks.claim.mockResolvedValue(reused(store.tokens[0].id as string));
+      await expectError(await POST(form(fields())), 400, "invalid_grant");
+      expect(store.tokens[0].revokedAt).toBeNull();
+      expect(reuseLine()).toMatchObject({ revoked: false });
+    });
+
+    it("answers a reuse inside the race window without revoking anything (R6)", async () => {
+      await exchange();
+      mocks.claim.mockResolvedValue(reused(null));
+      await expectError(await POST(form(codeGrant())), 400, "invalid_grant");
+      expect(store.tokens[0].revokedAt).toBeNull();
+      expect(reuseLine()).toMatchObject({ revoked: false });
+    });
   });
 
   it("refuses a mismatched resource with invalid_target and burns no code", async () => {
@@ -239,7 +260,13 @@ describe("authorization_code grant", () => {
 
   it("never logs the code, verifier or tokens", async () => {
     const body = await exchange();
-    mocks.claim.mockResolvedValue({ status: "reused", issuedTokenId: store.tokens[0].id });
+    mocks.claim.mockResolvedValue({
+      status: "reused",
+      issuedTokenId: store.tokens[0].id,
+      clientId: "c1",
+      redirectUri: HOSTED,
+      codeChallenge: s256Challenge(VERIFIER),
+    });
     await POST(form(codeGrant()));
     const all = loggedLines().join("\n");
     for (const secret of ["the-code", VERIFIER, body.access_token, body.refresh_token ?? "x"]) {
@@ -265,14 +292,11 @@ describe("refresh_token grant", () => {
     await expectError(await POST(refresh(first.refresh_token ?? "")), 400, "invalid_grant");
   });
 
-  it("refuses an ungranted scope with invalid_scope", async () => {
+  it("ignores a requested scope and reports the stored grant (every scope sent)", async () => {
     const first = await exchange();
-    await expectError(await POST(refresh(first.refresh_token ?? "", { scope: "bills:write" })), 400, "invalid_scope");
-  });
-
-  it("reports the full grant for a narrower scope", async () => {
-    const first = await exchange();
-    const res = await POST(refresh(first.refresh_token ?? "", { scope: "budget:read" }));
+    const all = "budget:read transactions:read bills:write labels:write transactions:write offline_access";
+    const res = await POST(refresh(first.refresh_token ?? "", { scope: all }));
+    expect(res.status).toBe(200);
     expect((await res.json()).scope).toBe("budget:read transactions:read");
   });
 
@@ -299,6 +323,8 @@ describe("throttle", () => {
   it.each([
     ["unknown client", () => form(codeGrant({ client_id: "btoc_nobody" }))],
     ["bad verifier", () => form(codeGrant({ code_verifier: "w".repeat(43) }))],
+    ["code issued to another client", () => form(codeGrant({ client_id: "btoc_two" }))],
+    ["mismatched redirect_uri", () => form(codeGrant({ redirect_uri: LOOPBACK }))],
     ["unmatched refresh", () => form({ grant_type: "refresh_token", client_id: "btoc_one", refresh_token: "btor_none" })],
   ])("charges %s, and the 21st charged failure is 429", async (_label, make) => {
     await exhaust(make);
@@ -313,7 +339,13 @@ describe("throttle", () => {
   it("charges a bad or reused code", async () => {
     mocks.claim.mockResolvedValue({ status: "invalid" });
     await exhaust(() => form(codeGrant()), 10);
-    mocks.claim.mockResolvedValue({ status: "reused", issuedTokenId: null });
+    mocks.claim.mockResolvedValue({
+      status: "reused",
+      issuedTokenId: null,
+      clientId: "c1",
+      redirectUri: HOSTED,
+      codeChallenge: s256Challenge("x".repeat(43)),
+    });
     await exhaust(() => form(codeGrant()), 10);
     mocks.claim.mockResolvedValue({ status: "ok", row: codeRow() });
     expect(await isThrottled()).toBe(true);

@@ -34,7 +34,7 @@ const MAX_VALUE_LENGTH = 2048;
 const MAX_CLIENT_ID_LENGTH = 200;
 const CODE_CHALLENGE_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
-const BAD_CLIENT = "This authorization link is not valid. Go back to the app and try connecting again.";
+const BAD_CLIENT = "This connection link is no longer valid. In Claude, remove the Budget connector and add it again.";
 
 /**
  * Validate `/oauth/authorize` query parameters against the database.

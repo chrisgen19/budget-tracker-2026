@@ -51,19 +51,36 @@ const verifierMatches = (verifier: string, challenge: string): boolean => {
   return presented.length === stored.length && timingSafeEqual(presented, stored);
 };
 
+type ReusedClaim = Extract<Awaited<ReturnType<typeof claimAuthorizationCode>>, { status: "reused" }>;
+
 /**
- * A code presented again. Revokes the connection it produced when the winning exchange has
- * recorded one; inside the race window before that write there is nothing to revoke yet.
+ * A code presented again. Every reuse is refused, but the connection it produced is revoked only
+ * when the presenter proves it holds the code's bindings: the same client, the exact
+ * `redirect_uri` and the PKCE verifier (OAuth 2.1 draft section 7.5.3: validate, then revoke).
+ * Anyone else could otherwise disconnect a user by replaying a code they saw. A reuse that fails
+ * the proof is charged to the address budget. Inside the race window before the winning exchange
+ * records its token there is nothing to revoke yet.
  */
-const refuseReusedCode = async (issuedTokenId: string | null, ctx: Context): Promise<Response> => {
-  if (issuedTokenId) await revokeConnection(issuedTokenId, ctx.now);
+const refuseReusedCode = async (
+  claim: ReusedClaim,
+  redirectUri: string,
+  verifier: string,
+  ctx: Context,
+): Promise<Response> => {
+  const proven =
+    claim.clientId === ctx.client.id &&
+    claim.redirectUri === redirectUri &&
+    verifierMatches(verifier, claim.codeChallenge);
+  if (!proven) ctx.charge();
+  const revoke = proven && claim.issuedTokenId !== null;
+  if (revoke && claim.issuedTokenId) await revokeConnection(claim.issuedTokenId, ctx.now);
   log("warn", {
     event: "oauth_code_reuse",
     // The client presenting the code, which need not be the one it was issued to.
     presentingClientId: ctx.client.id,
     presentingClientName: ctx.client.clientName,
-    tokenId: issuedTokenId,
-    revoked: issuedTokenId !== null,
+    tokenId: claim.issuedTokenId,
+    revoked: revoke,
   });
   return oauthError("invalid_grant", "The authorization code has already been used.");
 };
@@ -76,17 +93,19 @@ const exchangeCode = async (fields: Fields, ctx: Context): Promise<Response> => 
 
   const claim = await claimAuthorizationCode(code, ctx.now);
   if (claim.status !== "ok") {
+    if (claim.status === "reused") return refuseReusedCode(claim, redirectUri, verifier, ctx);
     ctx.charge();
-    if (claim.status === "reused") return refuseReusedCode(claim.issuedTokenId, ctx);
     return oauthError("invalid_grant", "The authorization code is invalid or expired.");
   }
 
   const row = claim.row;
   if (row.clientId !== ctx.client.id) {
+    ctx.charge();
     return oauthError("invalid_grant", "The authorization code was issued to another client.");
   }
   // Exact, port included: authorize accepted any loopback port, the exchange must repeat it.
   if (row.redirectUri !== redirectUri) {
+    ctx.charge();
     return oauthError("invalid_grant", "redirect_uri does not match the authorization request.");
   }
   if (!verifierMatches(verifier, row.codeChallenge)) {
@@ -110,12 +129,8 @@ const exchangeCode = async (fields: Fields, ctx: Context): Promise<Response> => 
 const refreshGrant = async (fields: Fields, ctx: Context): Promise<Response> => {
   const refreshToken = fields.refresh_token;
   if (!refreshToken) return oauthError("invalid_request", "refresh_token is required.");
-  const requested = fields.scope?.split(" ").filter((scope) => scope.length > 0);
-
-  const result = await rotateConnection(refreshToken, ctx.client.id, ctx.now, requested);
-  if (result.status === "invalid_scope") {
-    return oauthError("invalid_scope", "The requested scope exceeds what was granted.");
-  }
+  // A `scope` on refresh is ignored: the stored grant is always what is issued and reported.
+  const result = await rotateConnection(refreshToken, ctx.client.id, ctx.now);
   if (result.status === "invalid_grant") {
     if (result.charge) ctx.charge();
     return oauthError("invalid_grant", "The refresh token is invalid, expired or revoked.");

@@ -24,6 +24,8 @@ export const pruneStaleOAuthState = async (now: Date): Promise<void> => {
     where: {
       createdAt: { lt: cutoff },
       tokens: { none: {} },
+      // A client that was ever allowed stays: Claude caches its client_id, so deleting it strands the connector.
+      lastAuthorizedAt: null,
       // A client mid-authorization holds a live code, and deleting it would cascade to the code.
       codes: { none: { expiresAt: { gt: now } } },
     },

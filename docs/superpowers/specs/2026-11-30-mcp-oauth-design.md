@@ -243,6 +243,11 @@ its first request never sees a 401, so nothing changes for it. An expired static
 `mcp-remote` already started OAuth discovery today (it does so on any 401); now that flow can
 succeed instead of dead-ending.
 
+If the issuer (`NEXTAUTH_URL`) is unset, building the challenge would throw; a 401 must never
+become a 500, so the route answers the plain `Bearer` challenge and logs one warn event,
+`mcp_challenge_issuer_missing`. The discovery routes still throw, since they have nothing useful
+to say without an issuer.
+
 ### Redirect URI rules (`src/lib/oauth/redirect-uris.ts`)
 
 A pure function, `isAllowedRedirectUri(uri: string): boolean`:
@@ -277,7 +282,9 @@ session that registered on one port and authorizes on another still works.
   "Unnamed app".
 - Response 201: `client_id` (random, prefixed `btoc_`), `client_id_issued_at`, and the registered
   metadata with `token_endpoint_auth_method: "none"`. No secret.
-- Each registration also prunes: clients older than 24 hours with no `McpToken` row, and
+- Each registration also prunes: clients older than 24 hours with no `McpToken` row that were
+  never authorized (`last_authorized_at` null; Claude caches its `client_id`, so a client that
+  was ever allowed is kept even once its connection is gone), and
   authorization codes expired more than a day ago. Cheap indexed deletes; no new cron.
 
 ### Authorization (`GET /oauth/authorize` page)
@@ -380,8 +387,14 @@ resource URL, else `invalid_target`. Absent is fine.
 **`grant_type=authorization_code`** (`client_id`, `code`, `redirect_uri`, `code_verifier`):
 
 1. Claim the code atomically. Not found, expired, or already used is `invalid_grant`.
-2. A code presented a second time also revokes the connection it already produced (RFC 6749
-   section 4.1.2), via the code's `issued_token_id`.
+2. A code presented a second time is always refused with `invalid_grant`. It revokes the
+   connection it already produced (RFC 6749 section 4.1.2, via the code's `issued_token_id`) only
+   after validation (OAuth 2.1 draft section 7.5.3): the presenter must be the code's client,
+   send the exact stored `redirect_uri` and a `code_verifier` matching the stored challenge.
+   Otherwise nothing is revoked, `oauth_code_reuse` is logged with `revoked: false`, and the
+   attempt is charged to the address budget, so someone who merely saw a code cannot disconnect
+   the user. A fresh code presented with the wrong client or a mismatched `redirect_uri` is
+   charged too.
 3. `client_id` and `redirect_uri` must equal what the code was issued for (`redirect_uri`
    compared exactly, including port).
 4. `BASE64URL(SHA256(code_verifier))` must equal `code_challenge` (constant-time compare);
@@ -405,11 +418,10 @@ resource URL, else `invalid_target`. Absent is fine.
 
 1. Look up by `refresh_token_hash`. The connection must belong to this client, not be revoked,
    and its deadline (`expires_at`) must not have passed. Any failure is `invalid_grant`.
-2. `scope`, if sent, may only narrow the granted set; a scope outside it is `invalid_scope`.
-   Narrowing does not change the stored grant (the row keeps what the person allowed), and since
-   the access token *is* the row, it cannot carry a narrower set either. The response's `scope`
-   therefore reports the full stored grant, which RFC 6749 section 5.1 requires whenever it
-   differs from the request (builder-check call).
+2. `scope`, if sent, is ignored. The stored grant is always issued and reported: the access token
+   *is* the row, so it cannot carry a narrower set, and the stored grant can never be widened by a
+   refresh. The response's `scope` reports the full stored grant, which RFC 6749 section 5.1
+   requires whenever it differs from the request. There is no `invalid_scope` on refresh.
 3. Rotate in one conditional update keyed on the old refresh hash: new access token hash, new
    refresh token hash, old refresh hash moved to `previous_refresh_token_hash`,
    `refreshed_at = now`, `access_expires_at = now + 1 h` (capped at the deadline).
@@ -566,7 +578,7 @@ Unit (Vitest), each rule pinned by its own test:
   redirect; code reuse revokes the issued connection.
 - Refresh: rotation returns new tokens and kills the old; previous token within 60 s is
   `invalid_grant` without revoking; after 60 s revokes; revoked or past-deadline connection is
-  `invalid_grant`; `scope` widening is `invalid_scope`; `expires_in` capped at deadline.
+  `invalid_grant`; a refresh ignores `scope` and reports the stored grant; `expires_in` capped at deadline.
 - `/api/mcp`: access token past `access_expires_at` is 401 with the new challenge; refresh token
   presented as a bearer is 401; static tokens unaffected.
 - Login `callbackUrl`: same-origin path followed; `//evil`, absolute URL and `/api/...` fall back

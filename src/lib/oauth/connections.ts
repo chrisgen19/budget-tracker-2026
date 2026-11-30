@@ -118,8 +118,7 @@ export const revokeConnection = async (tokenId: string, now: Date): Promise<void
 
 export type RotateResult =
   | { status: "ok"; accessToken: string; refreshToken: string; expiresIn: number; scopes: McpScope[] }
-  | { status: "invalid_grant"; charge: boolean }
-  | { status: "invalid_scope" };
+  | { status: "invalid_grant"; charge: boolean };
 
 const REFUSED: RotateResult = { status: "invalid_grant", charge: false };
 
@@ -146,28 +145,22 @@ const judgeStaleRefresh = async (oldHash: string, clientDbId: string, now: Date)
   return REFUSED;
 };
 
-/** `offline_access` is requested by clients but never stored, so it never widens a request. */
-const widensGrant = (requested: readonly string[], granted: readonly string[]): boolean =>
-  requested.some((scope) => scope !== "offline_access" && !granted.includes(scope));
-
 /**
  * Swap a connection's secrets for a refresh token. The winner is decided by one conditional
  * `updateMany` keyed on the old refresh hash, so two concurrent calls with the same token cannot
  * both succeed; the loser falls through to the stale-token rules, which see the winner's swap.
- * The read before it only supplies the deadline and grant. A requested scope outside the grant
- * is refused before anything rotates, so the client keeps a working refresh token.
+ * The read before it only supplies the deadline and grant. The stored grant is always what is
+ * issued: a refresh never changes scope, so it cannot widen.
  */
 export const rotateConnection = async (
   refreshToken: string,
   clientDbId: string,
   now: Date,
-  requestedScopes?: readonly string[],
 ): Promise<RotateResult> => {
   const oldHash = hashMcpToken(refreshToken);
   const row = await prisma.mcpToken.findUnique({ where: { refreshTokenHash: oldHash } });
   if (!row) return judgeStaleRefresh(oldHash, clientDbId, now);
   if (!isLive(row, clientDbId, now)) return REFUSED;
-  if (requestedScopes && widensGrant(requestedScopes, row.scopes)) return { status: "invalid_scope" };
 
   const pair = mintPair();
   const { accessExpiresAt, expiresIn } = accessDeadline(now, row.expiresAt);

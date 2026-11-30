@@ -90,6 +90,25 @@ describe("POST /api/oauth/register", () => {
   it("answers an oversized body with the too-large response", async () => {
     const res = await POST(post({ redirect_uris: [HOSTED], client_name: "x".repeat(9000) }));
     expect(res.status).toBe(413);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "invalid_client_metadata",
+      error_description: "Client metadata is larger than 8 KB.",
+    });
+  });
+
+  it("answers a thrown create in RFC 7591 shape with server_error", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.create.mockRejectedValue(new Error("db down"));
+    const res = await POST(post({ redirect_uris: [HOSTED] }));
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "server_error",
+      error_description: "The registration could not be completed.",
+    });
+    expect(String(warn.mock.calls[0]?.[0])).toContain("oauth_register_failed");
+    warn.mockRestore();
   });
 
   it("stores a 300 character name as 100", async () => {

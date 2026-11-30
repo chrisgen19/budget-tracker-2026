@@ -174,7 +174,7 @@ describe("McpTokenList connections", () => {
   it("colours write scopes amber and read scopes neutral", () => {
     renderList([connection()], "connections");
 
-    expect(screen.getByText("Add transactions").className).toContain("bg-amber-light");
+    expect(screen.getByText("Add and edit transactions").className).toContain("bg-amber-light");
     expect(screen.getByText("Budget").className).not.toContain("bg-amber-light");
   });
 

@@ -17,7 +17,7 @@ const CHIP_LABELS: Record<McpScope, string> = {
   "bills:read": "Bills",
   "receipts:read": "Receipts",
   "receipts:scan": "Scan receipts",
-  "transactions:write": "Add transactions",
+  "transactions:write": "Add and edit transactions",
   "bills:write": "Pay bills",
   "labels:write": "Add labels",
 };

@@ -232,17 +232,9 @@ describe("rotateConnection", () => {
     expect(tokens()[0].refreshTokenHash).toBe(sha256Hex(a.refreshToken));
   });
 
-  it("refuses an ungranted scope with invalid_scope and does not rotate", async () => {
+  it("always issues the stored grant, whatever the refresh would have asked for", async () => {
     const a = await createConnection(base);
-    expect(await rotateConnection(a.refreshToken, "c1", at(1), ["budget:read", "bills:write"])).toEqual({
-      status: "invalid_scope",
-    });
-    expect(tokens()[0].refreshTokenHash).toBe(sha256Hex(a.refreshToken));
-  });
-
-  it("answers a narrower scope with the full stored grant", async () => {
-    const a = await createConnection(base);
-    const next = await rotateConnection(a.refreshToken, "c1", at(1), ["budget:read", "offline_access"]);
+    const next = await rotateConnection(a.refreshToken, "c1", at(1));
     expect(next).toMatchObject({ status: "ok", scopes: base.scopes });
   });
 });

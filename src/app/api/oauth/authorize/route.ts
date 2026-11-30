@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getAuthUserId } from "@/lib/session";
 import { mcpScopeSchema } from "@/lib/mcp/scopes";
 import { TOKEN_EXPIRY_DAYS, tokenExpiryRefusal } from "@/lib/validations";
-import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
+import { readJsonWithinLimit } from "@/lib/request-size";
 import { authorizeRedirect, validateAuthorizeRequest } from "@/lib/oauth/authorize-request";
 import { issueAuthorizationCode } from "@/lib/oauth/codes";
 import { logFailure } from "@/lib/oauth/http";
@@ -76,7 +76,7 @@ const handleAuthorize = async (request: Request): Promise<Response> => {
   } catch {
     return json({ error: "INVALID_REQUEST" }, 400);
   }
-  if (!raw.ok) return bodyTooLargeResponse();
+  if (!raw.ok) return json({ error: "INVALID_REQUEST" }, 413);
   const parsed = bodySchema.safeParse(raw.value);
   if (!parsed.success) return json({ error: "INVALID_REQUEST" }, 400);
   const body = parsed.data;

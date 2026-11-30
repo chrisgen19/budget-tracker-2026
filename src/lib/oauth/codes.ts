@@ -8,7 +8,14 @@ export type CodeRow = OAuthAuthorizationCode;
 
 export type ClaimResult =
   | { status: "ok"; row: CodeRow }
-  | { status: "reused"; issuedTokenId: string | null }
+  | {
+      status: "reused";
+      issuedTokenId: string | null;
+      /** The code row's bindings, so the caller can prove the presenter before revoking. */
+      clientId: string;
+      redirectUri: string;
+      codeChallenge: string;
+    }
   | { status: "invalid" };
 
 /** Create a single-use code valid for `OAUTH_LIMITS.codeSeconds`. Only its SHA-256 is stored. */
@@ -49,6 +56,12 @@ export const claimAuthorizationCode = async (code: string, now: Date): Promise<C
   });
   const row = await prisma.oAuthAuthorizationCode.findUnique({ where: { codeHash } });
   if (count === 1 && row) return { status: "ok", row };
-  if (row?.usedAt) return { status: "reused", issuedTokenId: row.issuedTokenId };
+  if (row?.usedAt) return {
+      status: "reused",
+      issuedTokenId: row.issuedTokenId,
+      clientId: row.clientId,
+      redirectUri: row.redirectUri,
+      codeChallenge: row.codeChallenge,
+    };
   return { status: "invalid" };
 };

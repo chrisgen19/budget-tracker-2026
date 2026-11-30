@@ -1,15 +1,22 @@
 import { cn } from "@/lib/utils";
 import { MCP_SCOPE_LABELS, isWriteScope, type McpScope } from "@/lib/mcp/scopes";
+import { MAX_WRITE_TOKEN_EXPIRY_DAYS, TOKEN_EXPIRY_OPTIONS } from "@/lib/validations";
+
+const SHARED_TEXT_END = "no transaction uses it.";
 
 /** Profile-form copy ("below", "Used by") means nothing here, so this scope has its own wording. */
+const transactionsWriteConsent = (): string => {
+  const full = MCP_SCOPE_LABELS["transactions:write"];
+  const end = full.indexOf(SHARED_TEXT_END);
+  if (end === -1) return full;
+  return `${full.slice(0, end + SHARED_TEXT_END.length)} Must expire within ${MAX_WRITE_TOKEN_EXPIRY_DAYS} days.`;
+};
+
 const CONSENT_LABEL_OVERRIDES: Partial<Record<McpScope, string>> = {
-  "transactions:write":
-    MCP_SCOPE_LABELS["transactions:write"].split("Cannot delete anything.")[0] +
-    "Cannot delete anything. Must expire within 90 days.",
+  "transactions:write": transactionsWriteConsent(),
 };
 
 const consentLabel = (scope: McpScope): string => CONSENT_LABEL_OVERRIDES[scope] ?? MCP_SCOPE_LABELS[scope];
-import { TOKEN_EXPIRY_OPTIONS } from "@/lib/validations";
 
 interface ScopeGroupProps {
   legend: string;
@@ -74,7 +81,7 @@ export function ExpiryChips({ value, onChange, isAllowed }: ExpiryChipsProps) {
               type="button"
               disabled={disabled}
               aria-pressed={value === option.days && !disabled}
-              title={disabled ? "A connection that can change data must expire within 90 days" : undefined}
+              title={disabled ? `A connection that can change data must expire within ${MAX_WRITE_TOKEN_EXPIRY_DAYS} days` : undefined}
               onClick={() => onChange(option.days)}
               className={cn(
                 "min-h-11 rounded-[10px] border px-3.5 text-[13px] transition-colors",

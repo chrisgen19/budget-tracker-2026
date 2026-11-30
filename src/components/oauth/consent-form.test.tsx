@@ -42,7 +42,7 @@ describe("ConsentForm", () => {
   it("shows no Profile-only copy and ends the write description with the expiry rule", () => {
     const { container } = renderForm();
     expect(container.textContent).not.toMatch(/below|Used by/);
-    expect(container.textContent).toContain("Cannot delete anything. Must expire within 90 days.");
+    expect(container.textContent).toContain("Cannot delete a transaction. Replacing a receipt photo deletes the old photo once no transaction uses it. Must expire within 90 days.");
   });
 
   it("shows who is asking and who is signed in", () => {

@@ -79,6 +79,13 @@ describe("POST /api/oauth/authorize", () => {
     expect(await res.json()).toEqual({ error: "SESSION_EXPIRED" });
   });
 
+  it("answers an oversized body with 413 INVALID_REQUEST, uncached", async () => {
+    const res = await post({ padding: "x".repeat(9000) });
+    expect(res.status).toBe(413);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ error: "INVALID_REQUEST" });
+  });
+
   it("refuses a bad CSRF token with 403", async () => {
     expect((await post({ csrf: "deadbeef" })).status).toBe(403);
     expect(mocks.codeCreate).not.toHaveBeenCalled();
