@@ -2,6 +2,22 @@
 
 All notable development history for the Budget Tracker app.
 
+## 2026-12-01 - OAuth client registration says why it refused, and refusals no longer lock you out
+
+- **No connect attempt had ever registered a client.** On the first production day,
+  `oauth_clients` and `oauth_authorization_codes` were both empty, and the logs held 810
+  `oauth_register_throttled` lines and nothing else. Every registration had been refused with
+  an unlogged 400, and after ten of them the address got a 429 for an hour.
+- **Refusals are logged** as `oauth_register_refused` with the error, the client key, and a
+  clipped description of the body: client name, redirect hosts (never full URIs), auth method,
+  grant and response types.
+- **`client_secret_post` and `client_secret_basic` are accepted.** The client is still
+  registered public and answered `token_endpoint_auth_method: "none"` with no secret, which
+  RFC 7591 section 3.2.1 allows.
+- **Only accepted registrations count against the per-address limit** (10 an hour). A refusal
+  writes nothing, so it is no longer charged, and a misconfigured client keeps seeing its real
+  error.
+
 ## 2026-11-30 - Claude connects to the MCP endpoint with only its URL (OAuth)
 
 - **The app is now an OAuth 2.1 authorization server for `/api/mcp`.** Adding the connector in
