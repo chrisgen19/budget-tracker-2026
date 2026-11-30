@@ -37,7 +37,7 @@ describe("validateAuthorizeRequest", () => {
     const r = await validateAuthorizeRequest(q());
     expect(r).toEqual({
       kind: "ok",
-      client: { clientName: "Claude" },
+      client: { id: "row1", clientName: "Claude" },
       params: {
         clientId: "btoc_abc",
         redirectUri: HOSTED,
@@ -104,6 +104,48 @@ describe("validateAuthorizeRequest", () => {
   it("accepts a loopback redirect on another port", async () => {
     const r = await validateAuthorizeRequest(q({ redirect_uri: "http://127.0.0.1:9999/callback" }));
     expect(r).toMatchObject({ kind: "ok", params: { redirectUri: "http://127.0.0.1:9999/callback" } });
+  });
+});
+
+describe("validateAuthorizeRequest hardening", () => {
+  it("shows an error when client_id or redirect_uri repeats", async () => {
+    const a = q();
+    a.append("client_id", "btoc_other");
+    expect((await validateAuthorizeRequest(a)).kind).toBe("show-error");
+    const b = q();
+    b.append("redirect_uri", "https://evil.test/cb");
+    expect((await validateAuthorizeRequest(b)).kind).toBe("show-error");
+  });
+
+  it.each(["response_type", "state", "code_challenge", "code_challenge_method", "scope", "resource"])(
+    "redirects invalid_request when %s repeats",
+    async (name) => {
+      const query = q({ scope: "a", resource: "https://budget.test/api/mcp" });
+      query.append(name, query.get(name) as string);
+      expect(await validateAuthorizeRequest(query)).toMatchObject({
+        kind: "redirect-error",
+        error: "invalid_request",
+      });
+    },
+  );
+
+  it("refuses a code_challenge that is not 43 base64url characters", async () => {
+    for (const bad of ["c".repeat(42), "c".repeat(44), "c".repeat(42) + "+"]) {
+      expect(await validateAuthorizeRequest(q({ code_challenge: bad }))).toMatchObject({
+        kind: "redirect-error",
+        error: "invalid_request",
+      });
+    }
+  });
+
+  it("refuses over-long state, scope and resource", async () => {
+    const long = "x".repeat(2049);
+    for (const over of [{ state: long }, { scope: long }, { resource: long }]) {
+      expect(await validateAuthorizeRequest(q(over))).toMatchObject({
+        kind: "redirect-error",
+        error: "invalid_request",
+      });
+    }
   });
 });
 

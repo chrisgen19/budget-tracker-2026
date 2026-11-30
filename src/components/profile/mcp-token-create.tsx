@@ -13,6 +13,7 @@ import {
 } from "@/lib/mcp/scopes";
 import {
   MAX_WRITE_TOKEN_EXPIRY_DAYS,
+  TOKEN_EXPIRY_DAYS,
   tokenExpiryRefusal,
   type McpTokenSource,
 } from "@/lib/validations";
@@ -22,12 +23,12 @@ const INPUT_CLASS =
 
 /** Bounded by default: an unbounded credential should be a deliberate choice, not the path
  *  of least resistance. `null` is the "never expires" option. Shared with "Change expiry". */
-export const TOKEN_EXPIRY_OPTIONS: { label: string; days: number | null }[] = [
-  { label: "30 days", days: 30 },
-  { label: "90 days", days: 90 },
-  { label: "1 year", days: 365 },
-  { label: "Never", days: null },
-];
+export const TOKEN_EXPIRY_OPTIONS: { label: string; days: number | null }[] = TOKEN_EXPIRY_DAYS.map(
+  (days) => ({
+    label: days === null ? "Never" : days === 365 ? "1 year" : `${days} days`,
+    days,
+  }),
+);
 
 /**
  * What the token represents, stamped onto every transaction it writes.

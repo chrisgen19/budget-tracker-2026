@@ -103,6 +103,11 @@ describe("POST /api/oauth/authorize", () => {
     expect((await post({ expiresInDays: 7 })).status).toBe(400);
   });
 
+  it("stores duplicate scopes once", async () => {
+    await post({ scopes: ["transactions:read", "transactions:read"] });
+    expect(mocks.codeCreate.mock.calls[0][0].data.scopes).toEqual(["transactions:read"]);
+  });
+
   it("deny redirects with access_denied, state and iss", async () => {
     const res = await post({ decision: "deny" });
     expect(res.status).toBe(200);

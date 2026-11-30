@@ -3,23 +3,20 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getAuthUserId } from "@/lib/session";
 import { mcpScopeSchema } from "@/lib/mcp/scopes";
-import { tokenExpiryRefusal } from "@/lib/validations";
+import { TOKEN_EXPIRY_DAYS, tokenExpiryRefusal } from "@/lib/validations";
 import { bodyTooLargeResponse, readJsonWithinLimit } from "@/lib/request-size";
 import { authorizeRedirect, validateAuthorizeRequest } from "@/lib/oauth/authorize-request";
 import { issueAuthorizationCode } from "@/lib/oauth/codes";
 import { verifyConsent } from "@/lib/oauth/consent-csrf";
-import { findClient } from "@/lib/oauth/clients";
 
 const MAX_BODY_BYTES = 8 * 1024;
-/** Mirrors `TOKEN_EXPIRY_OPTIONS` in `mcp-token-create.tsx`. */
-const EXPIRY_DAYS = [30, 90, 365] as const;
 
 const bodySchema = z.object({
   params: z.object({
     clientId: z.string().max(200),
     redirectUri: z.string().max(2048),
     state: z.string().max(2048).nullable(),
-    codeChallenge: z.string().max(200),
+    codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     codeChallengeMethod: z.literal("S256"),
     scope: z.string().max(2048).nullable(),
     resource: z.string().max(2048).nullable(),
@@ -30,7 +27,7 @@ const bodySchema = z.object({
   expiresInDays: z
     .number()
     .nullable()
-    .refine((v) => v === null || (EXPIRY_DAYS as readonly number[]).includes(v)),
+    .refine((v) => TOKEN_EXPIRY_DAYS.includes(v)),
 });
 
 const json = (body: unknown, status: number) =>
@@ -87,25 +84,25 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  if (body.scopes.length === 0) return json({ error: "NO_SCOPES" }, 400);
-  const refusal = tokenExpiryRefusal({ scopes: body.scopes, source: "MCP", expiresInDays: body.expiresInDays });
+  const scopes = [...new Set(body.scopes)];
+  if (scopes.length === 0) return json({ error: "NO_SCOPES" }, 400);
+  const refusal = tokenExpiryRefusal({ scopes, source: "MCP", expiresInDays: body.expiresInDays });
   if (refusal) return json({ error: "EXPIRY_REFUSED", message: refusal }, 400);
 
-  const client = await findClient(params.clientId);
-  if (!client) return json({ error: "INVALID_REQUEST" }, 400);
+  const { client } = checked;
   const code = await issueAuthorizationCode({
     clientDbId: client.id,
     userId,
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
-    scopes: body.scopes,
+    scopes,
     expiryDays: body.expiresInDays,
   });
   await prisma.oAuthClient.update({ where: { id: client.id }, data: { lastAuthorizedAt: new Date() } });
   log({
     event: "oauth_authorized",
     clientName: client.clientName,
-    scopes: body.scopes,
+    scopes,
     expiryDays: body.expiresInDays,
   });
   return json({ redirectTo: authorizeRedirect(params.redirectUri, { code, state: params.state }) }, 200);
