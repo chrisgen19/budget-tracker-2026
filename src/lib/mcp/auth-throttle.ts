@@ -64,18 +64,62 @@ const MAX_TRACKED_CLIENTS = 10_000;
  */
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
-/** The bucket for a request that arrived with no usable forwarded address. See `readClientKey`. */
+/**
+ * The bucket for a request whose forwarded address is present but empty.
+ *
+ * Rarer than it looks, and deliberately not described as "a request with no forwarded header":
+ * Next.js fills that header in itself from the socket when it is absent
+ * (`base-server.js:567` in 15.5.12, `req.headers['x-forwarded-for'] ??= socket.remoteAddress`),
+ * so a direct in-container call or a local dev request is keyed by its socket address rather
+ * than landing here. This catches an empty or whitespace-only header with no `X-Real-IP`.
+ */
 export const UNKNOWN_CLIENT_KEY = "unknown";
 
 type FailureWindow = { windowStart: number; failures: number };
 
 const windows = new Map<string, FailureWindow>();
 let lastSweepAt = 0;
+let lastSaturationReportAt = 0;
+let untrackedSinceReport = 0;
 
 const hasLapsed = (window: FailureWindow, now: number): boolean =>
   now - window.windowStart >= FAILURE_WINDOW_MS;
 
 const IPV4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+/** An IPv6 address written with its last 32 bits as a dotted quad (`::ffff:1.2.3.4`). */
+const MIXED_NOTATION = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/;
+
+/** Rewrite a dotted quad as the two hextets it occupies, or null if it is not one. */
+const quadToHextets = (quad: string): string | null => {
+  const octets = quad.split(".").map(Number);
+  if (octets.length !== 4) return null;
+  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return null;
+
+  const pair = (high: number, low: number) => (((high << 8) | low) >>> 0).toString(16);
+  return `${pair(octets[0] ?? 0, octets[1] ?? 0)}:${pair(octets[2] ?? 0, octets[3] ?? 0)}`;
+};
+
+/**
+ * The IPv4 address an IPv4-**mapped** form carries, or null for any other address.
+ *
+ * Only `::ffff:a.b.c.d` qualifies. A trailing dotted quad is *not* on its own enough: mixed
+ * notation is legal for any IPv6 address, so `2001:db8:1:2::192.0.2.1` ends in one while naming
+ * a perfectly ordinary /64. Collapsing on the quad alone threw that prefix away and handed the
+ * client back the per-request key the /64 rule exists to deny it.
+ *
+ * IPv4-compatible addresses (`::a.b.c.d`) are deliberately left out. They are deprecated, and
+ * the rule that would catch them -- six leading zero hextets -- also catches `::1`, which is
+ * loopback and not an IPv4 address at all.
+ */
+const mappedIpv4 = (hextets: string[]): string | null => {
+  const leadingZeros = hextets.slice(0, 5).every((hextet) => Number.parseInt(hextet, 16) === 0);
+  if (!leadingZeros || Number.parseInt(hextets[5] ?? "", 16) !== 0xffff) return null;
+
+  const high = Number.parseInt(hextets[6] ?? "0", 16);
+  const low = Number.parseInt(hextets[7] ?? "0", 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+};
 
 /** Expand an IPv6 address to its eight hextets, or null if it does not parse as one. */
 const expandIpv6 = (address: string): string[] | null => {
@@ -137,13 +181,23 @@ const normalizeAddress = (raw: string): string => {
 
   if (!address.includes(":")) return address;
 
-  // A trailing dotted quad means an IPv4-mapped or IPv4-compatible address. Both name an IPv4
-  // client, so they collapse to it rather than earning a second budget.
-  const embedded = address.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (embedded?.[1] && IPV4.test(embedded[1])) return embedded[1];
+  // Mixed notation is rewritten into plain hextets first, so one expansion handles both forms
+  // and the mapped check below judges the whole address rather than its last 32 bits.
+  let candidate = address;
+  const mixed = address.match(MIXED_NOTATION);
+  if (mixed?.[2]) {
+    const hextetPair = quadToHextets(mixed[2]);
+    if (!hextetPair) return address;
+    candidate = `${mixed[1]}${hextetPair}`;
+  }
 
-  const hextets = expandIpv6(address);
+  const hextets = expandIpv6(candidate);
   if (!hextets) return address;
+
+  // An IPv4-mapped address names an IPv4 client, so it collapses to that form rather than
+  // earning a second budget alongside the client's plain IPv4 key.
+  const mapped = mappedIpv4(hextets);
+  if (mapped) return mapped;
 
   return hextets
     .slice(0, 4)
@@ -165,10 +219,11 @@ const normalizeAddress = (raw: string): string => {
  * `cf-ray`). Putting a second proxy in front means taking the second entry from the right, and
  * leaving this alone would meter the first proxy instead of the client.
  *
- * `X-Real-IP` is accepted as a fallback for a proxy that sets only that. A request with neither
- * header did not come through Traefik -- a direct in-container call, or local development -- and
- * falls into one shared bucket rather than going unmetered, so the ceiling holds even if the
- * proxy stops forwarding.
+ * `X-Real-IP` is accepted as a fallback for a proxy that sets only that. Note that a request
+ * arriving with *no* forwarded header does not reach `UNKNOWN_CLIENT_KEY`: Next.js fills the
+ * header from the socket before a route handler sees it, so such a request is keyed by its
+ * socket address. The shared bucket catches a present-but-empty header, and exists so that even
+ * then the ceiling applies rather than lapsing.
  */
 export const readClientKey = (headers: Headers): string => {
   const forwarded = headers.get("x-forwarded-for");
@@ -222,6 +277,10 @@ export const authFailureBudget = (
  * while every address that has already exhausted its budget stays exhausted. Saturation needs
  * 10,000 distinct addresses failing inside one 15-minute window, which is an attack rather than
  * a Sunday, and the attacker gains nothing by causing it.
+ *
+ * It is reported rather than suffered in silence, at most once per sweep interval. Whoever keeps
+ * the map full gets unmetered 401s from fresh addresses for as long as they keep it up, and a
+ * ceiling that has quietly stopped applying looks exactly like one that was never reached.
  */
 const admitNewClient = (now: number): boolean => {
   if (windows.size < MAX_TRACKED_CLIENTS) return true;
@@ -233,7 +292,22 @@ const admitNewClient = (now: number): boolean => {
     lastSweepAt = now;
   }
 
-  return windows.size < MAX_TRACKED_CLIENTS;
+  if (windows.size < MAX_TRACKED_CLIENTS) return true;
+
+  untrackedSinceReport += 1;
+  if (now - lastSaturationReportAt >= SWEEP_INTERVAL_MS) {
+    console.warn(
+      JSON.stringify({
+        event: "mcp_auth_throttle_saturated",
+        trackedClients: windows.size,
+        untrackedSinceReport,
+      })
+    );
+    lastSaturationReportAt = now;
+    untrackedSinceReport = 0;
+  }
+
+  return false;
 };
 
 /** Charge one failed attempt, opening a window or restarting a lapsed one as needed. */
@@ -260,6 +334,8 @@ export const recordAuthFailure = (key: string, now: number): void => {
 export const resetAuthThrottle = (): void => {
   windows.clear();
   lastSweepAt = 0;
+  lastSaturationReportAt = 0;
+  untrackedSinceReport = 0;
 };
 
 /**

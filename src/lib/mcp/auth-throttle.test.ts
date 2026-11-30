@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   authFailureBudget,
   authThrottleSize,
@@ -83,6 +83,28 @@ describe("readClientKey", () => {
     expect(readClientKey(new Headers({ "x-forwarded-for": "2001:0db8:0000:0000::1" }))).toBe(
       "2001:db8:0:0"
     );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "::1" }))).toBe("0:0:0:0");
+  });
+
+  /**
+   * Mixed notation is legal for *any* IPv6 address, so a trailing dotted quad does not make one
+   * IPv4. Collapsing on the quad alone threw the /64 away and handed back a per-request key.
+   */
+  it("keeps the /64 of a general IPv6 address written in mixed notation", () => {
+    const first = readClientKey(
+      new Headers({ "x-forwarded-for": "2001:db8:1:2::192.0.2.1" })
+    );
+    const second = readClientKey(
+      new Headers({ "x-forwarded-for": "2001:db8:1:2::198.51.100.9" })
+    );
+
+    expect(first).toBe("2001:db8:1:2");
+    expect(second).toBe(first);
+    expect(first).not.toBe("192.0.2.1");
+  });
+
+  /** `::1` is loopback, not the IPv4-compatible address six leading zero hextets would imply. */
+  it("does not treat loopback as an IPv4 address", () => {
     expect(readClientKey(new Headers({ "x-forwarded-for": "::1" }))).toBe("0:0:0:0");
   });
 
@@ -243,6 +265,24 @@ describe("tracked client ceiling", () => {
     exhaust(latecomer, later);
 
     expect(authFailureBudget(latecomer, later).exhausted).toBe(true);
+  });
+
+  /**
+   * A ceiling that has quietly stopped applying looks exactly like one nobody reached, so
+   * saturation has to be visible. Throttled to once per sweep interval: the condition is a
+   * flood, and a line per refused request would be the flood.
+   */
+  it("reports saturation, and does not repeat the report every request", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients, T0);
+    for (let extra = 0; extra < 50; extra += 1) recordAuthFailure(`198.51.100.${extra}`, T0);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("mcp_auth_throttle_saturated");
+
+    recordAuthFailure("198.51.100.200", T0 + MCP_AUTH_THROTTLE.sweepIntervalMs);
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   /** A key already holding a slot restarts its own window; capacity is not in question. */

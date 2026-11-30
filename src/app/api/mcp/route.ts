@@ -102,10 +102,13 @@ const unauthorized = (failure: McpAuthFailure) => {
     // is real and being pulled too hard, so naming the token is the useful instruction. The
     // per-address one is reached by requests carrying no credential or an unknown one, and
     // "this token" would send a client that never configured one looking for the wrong thing.
+    // Most of what reaches the per-address ceiling is `MISSING`, where no credential was sent at
+    // all, so the wording names the address and asks for a valid token rather than pointing at
+    // "the token this client sends", which has the same defect as the per-token message.
     const message =
       failure.scope === "token"
         ? "Rate limit exceeded for this token."
-        : "Too many failed authentication attempts. Check the token this client sends.";
+        : "Too many failed authentication attempts from this address. Check that this client sends a valid MCP token.";
 
     return NextResponse.json(
       { jsonrpc: "2.0", error: { code: JSONRPC_UNAUTHORIZED, message }, id: null },

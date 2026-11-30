@@ -241,6 +241,30 @@ const chargeAuthFailure = (client: string, now: Date): McpAuthResult | null => {
 };
 
 /**
+ * Look up the row a presented credential names, or null when nothing matches it.
+ *
+ * The unique-index lookup already decides this; the digest compare re-checks it in constant time
+ * so the branch does not depend on how far two digests happened to match.
+ */
+const findPresentedToken = async (presented: string) => {
+  const digest = hashMcpToken(presented);
+  const record = await prisma.mcpToken.findUnique({
+    where: { tokenHash: digest },
+    select: {
+      id: true,
+      userId: true,
+      scopes: true,
+      source: true,
+      tokenHash: true,
+      revokedAt: true,
+      expiresAt: true,
+    },
+  });
+
+  return record && digestsMatch(record.tokenHash, digest) ? record : null;
+};
+
+/**
  * Authenticate a remote MCP request.
  *
  * Failure reasons are distinguished for logging, but callers must render every non-rate-limit
@@ -266,32 +290,22 @@ export const authenticateMcpRequest = async (
     return chargeAuthFailure(client, now) ?? { ok: false, failure: { reason: "MISSING" } };
   }
 
-  const record = await prisma.mcpToken.findUnique({
-    where: { tokenHash: hashMcpToken(presented) },
-    select: {
-      id: true,
-      userId: true,
-      scopes: true,
-      source: true,
-      tokenHash: true,
-      revokedAt: true,
-      expiresAt: true,
-    },
-  });
+  const record = await findPresentedToken(presented);
 
-  // The unique-index lookup already decided this; the compare re-checks it in constant time so
-  // the branch does not depend on how far two digests happened to match.
-  if (!record || !digestsMatch(record.tokenHash, hashMcpToken(presented))) {
+  if (!record) {
     // The lookup ran even on an exhausted budget, deliberately: whether a presented credential
     // is good is not knowable without it, and refusing before it would lock a working token out
     // of an address some other client is flooding from. One indexed read on a hash is the price
     // of never doing that.
     //
-    // The budget is read *here*, after the await, never carried across it. A snapshot taken
-    // before the lookup is stale by the time every request in a concurrent burst resumes: 200
-    // simultaneous unknown-token requests each saw an open budget, each recorded a (capped)
-    // failure and each answered 401, so a burst spent 200 attempts against a ceiling of 20.
-    // Reading and charging in one synchronous step serialises them on the event loop instead.
+    // The *budget* is read here, after the await, rather than snapshotted before it. A snapshot
+    // is stale by the time every request in a concurrent burst resumes: 200 simultaneous
+    // unknown-token requests each saw an open budget, each recorded a (capped) failure and each
+    // answered 401, so one burst spent 200 attempts against a ceiling of 20. Reading and
+    // charging in one synchronous step serialises them on the event loop instead. (`now` is
+    // deliberately still the request's own clock: one timestamp per request keeps it injectable
+    // for tests, and a window opened a few milliseconds early only ever ends early, which errs
+    // toward letting a client back in rather than holding it past what `Retry-After` promised.)
     return chargeAuthFailure(client, now) ?? { ok: false, failure: { reason: "INVALID" } };
   }
   // Charged *before* the revoked/expired branches, not after. Revocation is the response to a
