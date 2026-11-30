@@ -276,7 +276,7 @@ describe("POST /api/mcp 401 challenge", () => {
   it("leaves the rate limit a 429 with no challenge, since the credential may be fine", async () => {
     mocks.authenticateMcpRequest.mockResolvedValue({
       ok: false,
-      failure: { reason: "RATE_LIMITED", retryAfterSeconds: 42 },
+      failure: { reason: "RATE_LIMITED", retryAfterSeconds: 42, scope: "token" },
     });
 
     const response = await POST(postRequest(call("get_budget_overview", {})));
@@ -284,5 +284,34 @@ describe("POST /api/mcp 401 challenge", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("42");
     expect(response.headers.has("www-authenticate")).toBe(false);
+  });
+
+  it("names the token when the per-token window is what refused", async () => {
+    mocks.authenticateMcpRequest.mockResolvedValue({
+      ok: false,
+      failure: { reason: "RATE_LIMITED", retryAfterSeconds: 42, scope: "token" },
+    });
+
+    const response = await POST(postRequest(call("get_budget_overview", {})));
+
+    expect((await response.json()).error.message).toBe("Rate limit exceeded for this token.");
+  });
+
+  /**
+   * The per-address budget is reached by requests that sent no credential at all, so the
+   * per-token wording would send a client that never configured one looking for the wrong thing.
+   */
+  it("does not blame a token when the per-address budget is what refused", async () => {
+    mocks.authenticateMcpRequest.mockResolvedValue({
+      ok: false,
+      failure: { reason: "RATE_LIMITED", retryAfterSeconds: 42, scope: "client" },
+    });
+
+    const response = await POST(postRequest(call("get_budget_overview", {})));
+    const message = (await response.json()).error.message;
+
+    expect(response.status).toBe(429);
+    expect(message).toContain("Too many failed authentication attempts");
+    expect(message).not.toBe("Rate limit exceeded for this token.");
   });
 });

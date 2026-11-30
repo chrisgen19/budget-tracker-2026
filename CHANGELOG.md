@@ -2,6 +2,24 @@
 
 All notable development history for the Budget Tracker app.
 
+## 2026-11-30 - Unauthenticated MCP requests are rate limited per client address
+
+- **`/api/mcp` now answers 429 with `Retry-After` after 20 failed authentication attempts from
+  one address in 15 minutes.** The per-token limiter can only charge a request whose credential
+  matches a row, so the `MISSING` and `INVALID` branches ahead of it were unbounded: the 30 days
+  to 2026-11-29 carried 111.99K free 401s from a single looping client, with 109.31K 404s from
+  the OAuth discovery cascade each one provoked. The 404s are a separate path and are unchanged.
+- **Only failures are counted, never requests.** A budget charged per request would refuse a
+  working token that shares an egress address with a broken client, which is the actual incident:
+  a usable Claude Code token and the flood came from one NAT address. A valid credential is never
+  refused by this ceiling, so it is deliberately **not** a bound on credential guessing.
+- **The client address is the last `X-Forwarded-For` entry, collapsed to its /64 for IPv6.**
+  Traefik appends the connection it accepted, so the rightmost hop is the only trustworthy one;
+  reading the leftmost would let a flooder forge an address per request. Adding a second proxy
+  in front (Cloudflare included) means taking the second entry from the right.
+- **Counters live in memory, not a table**, so an unauthenticated flood costs no write. They are
+  per container and reset on deploy, which is exact while one container serves the app.
+
 ## 2026-11-28 - Railpack config removed
 
 - **`railpack.json` is deleted, with the three tests that guarded it.** Production builds from the

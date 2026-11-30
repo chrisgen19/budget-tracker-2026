@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Prisma, type TransactionSource } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { authFailureBudget, readClientKey, recordAuthFailure } from "./auth-throttle";
 import { parseScopes, type McpScope } from "./scopes";
 
 /** Distinctive prefix so a leaked token is greppable and recognisable in a config file. */
@@ -18,7 +19,10 @@ const PREFIX_KEEP = TOKEN_PREFIX.length + 6;
  *  This is the only ceiling on how hard a token can be pulled, valid or not: every tool is a
  *  database read, and nothing else here bounds request volume. It is charged before the
  *  revoked/expired checks so that a revoked credential cannot be replayed without limit. Sized well above real use: a Claude
- *  Desktop conversation issues a handful of tool calls per turn, not hundreds. */
+ *  Desktop conversation issues a handful of tool calls per turn, not hundreds.
+ *
+ *  It can only meter a request whose credential matches a row, which leaves the `MISSING` and
+ *  `INVALID` branches unbounded. `auth-throttle.ts` covers those, per client address. */
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 300;
 
@@ -27,7 +31,14 @@ export type McpAuthFailure =
   | { reason: "INVALID" }
   | { reason: "REVOKED" }
   | { reason: "EXPIRED" }
-  | { reason: "RATE_LIMITED"; retryAfterSeconds: number };
+  /**
+   * `scope` says which ceiling refused, because the two have nothing in common from the
+   * client's side. `"token"` is the per-token window: the credential is real and is being
+   * pulled too hard. `"client"` is the per-address failure budget, which is reached by requests
+   * that presented no credential or an unknown one -- so a message about "this token" would
+   * send a misconfigured client looking for a token it never set.
+   */
+  | { reason: "RATE_LIMITED"; retryAfterSeconds: number; scope: "token" | "client" };
 
 export type McpAuthResult =
   | {
@@ -204,6 +215,56 @@ const consumeRateLimit = async (tokenId: string) => {
 };
 
 /**
+ * Charge one failed attempt to the client address, or refuse if its budget is already spent.
+ *
+ * Returns the refusal to send, or `null` when the caller should answer with its own failure
+ * reason. Reading the budget and charging it happen in this one synchronous call so that no
+ * caller can hold a stale answer across an `await`.
+ *
+ * @returns a `RATE_LIMITED` result, or `null` if the attempt was within budget and recorded.
+ */
+const chargeAuthFailure = (client: string, now: Date): McpAuthResult | null => {
+  const budget = authFailureBudget(client, now.getTime());
+  if (budget.exhausted) {
+    return {
+      ok: false,
+      failure: {
+        reason: "RATE_LIMITED",
+        retryAfterSeconds: budget.retryAfterSeconds,
+        scope: "client",
+      },
+    };
+  }
+
+  recordAuthFailure(client, now.getTime());
+  return null;
+};
+
+/**
+ * Look up the row a presented credential names, or null when nothing matches it.
+ *
+ * The unique-index lookup already decides this; the digest compare re-checks it in constant time
+ * so the branch does not depend on how far two digests happened to match.
+ */
+const findPresentedToken = async (presented: string) => {
+  const digest = hashMcpToken(presented);
+  const record = await prisma.mcpToken.findUnique({
+    where: { tokenHash: digest },
+    select: {
+      id: true,
+      userId: true,
+      scopes: true,
+      source: true,
+      tokenHash: true,
+      revokedAt: true,
+      expiresAt: true,
+    },
+  });
+
+  return record && digestsMatch(record.tokenHash, digest) ? record : null;
+};
+
+/**
  * Authenticate a remote MCP request.
  *
  * Failure reasons are distinguished for logging, but callers must render every non-rate-limit
@@ -216,26 +277,36 @@ export const authenticateMcpRequest = async (
   headers: Headers,
   now = new Date()
 ): Promise<McpAuthResult> => {
+  // Charged against the client address rather than a token, because the two branches below run
+  // before any token is known and were the only unmetered way into this endpoint. It counts
+  // failures alone, so a usable credential is never refused for sharing an egress address with a
+  // broken client -- see `auth-throttle.ts` for why that case is the one that shaped this.
+  const client = readClientKey(headers);
+
   const presented = readPresentedToken(headers);
-  if (!presented) return { ok: false, failure: { reason: "MISSING" } };
+  if (!presented) {
+    // A request carrying no credential at all cannot turn out to be valid, so an exhausted
+    // budget refuses it here, before the database is touched.
+    return chargeAuthFailure(client, now) ?? { ok: false, failure: { reason: "MISSING" } };
+  }
 
-  const record = await prisma.mcpToken.findUnique({
-    where: { tokenHash: hashMcpToken(presented) },
-    select: {
-      id: true,
-      userId: true,
-      scopes: true,
-      source: true,
-      tokenHash: true,
-      revokedAt: true,
-      expiresAt: true,
-    },
-  });
+  const record = await findPresentedToken(presented);
 
-  // The unique-index lookup already decided this; the compare re-checks it in constant time so
-  // the branch does not depend on how far two digests happened to match.
-  if (!record || !digestsMatch(record.tokenHash, hashMcpToken(presented))) {
-    return { ok: false, failure: { reason: "INVALID" } };
+  if (!record) {
+    // The lookup ran even on an exhausted budget, deliberately: whether a presented credential
+    // is good is not knowable without it, and refusing before it would lock a working token out
+    // of an address some other client is flooding from. One indexed read on a hash is the price
+    // of never doing that.
+    //
+    // The *budget* is read here, after the await, rather than snapshotted before it. A snapshot
+    // is stale by the time every request in a concurrent burst resumes: 200 simultaneous
+    // unknown-token requests each saw an open budget, each recorded a (capped) failure and each
+    // answered 401, so one burst spent 200 attempts against a ceiling of 20. Reading and
+    // charging in one synchronous step serialises them on the event loop instead. (`now` is
+    // deliberately still the request's own clock: one timestamp per request keeps it injectable
+    // for tests, and a window opened a few milliseconds early only ever ends early, which errs
+    // toward letting a client back in rather than holding it past what `Retry-After` promised.)
+    return chargeAuthFailure(client, now) ?? { ok: false, failure: { reason: "INVALID" } };
   }
   // Charged *before* the revoked/expired branches, not after. Revocation is the response to a
   // leak, so a revoked token is precisely the one whose replay needs a ceiling; short-circuiting
@@ -251,6 +322,7 @@ export const authenticateMcpRequest = async (
       failure: {
         reason: "RATE_LIMITED",
         retryAfterSeconds: Math.max(1, Math.ceil((resetsAt - now.getTime()) / 1000)),
+        scope: "token",
       },
     };
   }
