@@ -6,7 +6,7 @@ const HOUR_MS = 3_600_000;
 /** Same memory bound as the `/api/mcp` failure throttle. */
 const MAX_TRACKED_ADDRESSES = 10_000;
 
-/** Per-address ceiling on registrations. Every request that reaches validation is charged. */
+/** Per-address ceiling on registrations. Only accepted registrations are charged: a refusal writes nothing. */
 export const registerLimiter = createAddressLimiter({
   name: "oauth_register",
   windowMs: HOUR_MS,

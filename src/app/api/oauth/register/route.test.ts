@@ -72,13 +72,54 @@ describe("POST /api/oauth/register", () => {
   it.each([
     { grant_types: ["client_credentials"] },
     { response_types: ["token"] },
-    { token_endpoint_auth_method: "client_secret_post" },
+    { token_endpoint_auth_method: "private_key_jwt" },
   ])("refuses %j with invalid_client_metadata", async (extra) => {
     const res = await POST(post({ redirect_uris: [HOSTED], ...extra }));
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toBe("invalid_client_metadata");
     expect(typeof body.error_description).toBe("string");
+  });
+
+  it.each(["client_secret_post", "client_secret_basic"])(
+    "registers a client asking for %s as public, answering none with no secret",
+    async (method) => {
+      const res = await POST(post({ redirect_uris: [HOSTED], token_endpoint_auth_method: method }));
+      expect(res.status).toBe(201);
+      const body = await res.json();
+      expect(body.token_endpoint_auth_method).toBe("none");
+      expect(body).not.toHaveProperty("client_secret");
+    },
+  );
+
+  it("logs why a registration was refused, with hosts only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await POST(
+      post({ redirect_uris: ["http://[::1]:3334/oauth/callback?state=secret"], client_name: "Desktop" }),
+    );
+    const line = String(warn.mock.calls.find((c) => String(c[0]).includes("oauth_register_refused"))?.[0]);
+    const logged = JSON.parse(line);
+    expect(logged).toMatchObject({
+      event: "oauth_register_refused",
+      error: "invalid_redirect_uri",
+      clientKey: "203.0.113.7",
+      clientName: "Desktop",
+      redirectHosts: ["http://[::1]:3334"],
+    });
+    expect(line).not.toContain("state=secret");
+    warn.mockRestore();
+  });
+
+  it("logs the requested auth method when it is refused", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await POST(post({ redirect_uris: [HOSTED], token_endpoint_auth_method: "private_key_jwt" }));
+    const line = String(warn.mock.calls.find((c) => String(c[0]).includes("oauth_register_refused"))?.[0]);
+    expect(JSON.parse(line)).toMatchObject({
+      error: "invalid_client_metadata",
+      tokenEndpointAuthMethod: "private_key_jwt",
+      redirectHosts: ["https://claude.ai"],
+    });
+    warn.mockRestore();
   });
 
   it("answers malformed JSON with invalid_client_metadata", async () => {
@@ -131,9 +172,24 @@ describe("POST /api/oauth/register", () => {
     expect((await POST(post({ redirect_uris: [HOSTED] }, "198.51.100.1"))).status).toBe(201);
   });
 
-  it("counts requests that fail validation", async () => {
-    for (let i = 0; i < 10; i += 1) await POST(post({ redirect_uris: ["https://evil.test/cb"] }));
+  it("does not count refused registrations, so the real error keeps reaching the client", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (let i = 0; i < 15; i += 1) {
+      expect((await POST(post({ redirect_uris: ["https://evil.test/cb"] }))).status).toBe(400);
+    }
+    expect((await POST(post({ redirect_uris: [HOSTED] }))).status).toBe(201);
+    warn.mockRestore();
+  });
+
+  it("does not count a registration whose create throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.create.mockRejectedValueOnce(new Error("db down"));
+    await POST(post({ redirect_uris: [HOSTED] }));
+    for (let i = 0; i < 10; i += 1) {
+      expect((await POST(post({ redirect_uris: [HOSTED] }))).status).toBe(201);
+    }
     expect((await POST(post({ redirect_uris: [HOSTED] }))).status).toBe(429);
+    warn.mockRestore();
   });
 
   it("prunes on every successful registration", async () => {

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { prisma } from "@/lib/prisma";
 import { readClientKey } from "@/lib/mcp/auth-throttle";
-import { findRegistrationProblem } from "@/lib/oauth/registration";
+import { describeRefusedBody, findRegistrationProblem } from "@/lib/oauth/registration";
 import { pruneStaleOAuthState, registerLimiter } from "@/lib/oauth/clients";
 import { isAllowedRedirectUri } from "@/lib/oauth/redirect-uris";
 import { logFailure, oauthError } from "@/lib/oauth/http";
@@ -18,6 +18,17 @@ const refuse = (error: "invalid_redirect_uri" | "invalid_client_metadata", descr
     { error, error_description: description },
     { status: 400, headers: { "Cache-Control": "no-store" } },
   );
+
+/** Logs why a registration was refused, then refuses it. The body is described, never echoed. */
+const refuseLogged = (
+  clientKey: string,
+  body: unknown,
+  error: "invalid_redirect_uri" | "invalid_client_metadata",
+  description: string,
+) => {
+  log("warn", { event: "oauth_register_refused", error, description, clientKey, ...describeRefusedBody(body) });
+  return refuse(error, description);
+};
 
 /** Hosts only: the full URIs are not logged. */
 const hostsOf = (uris: string[]): string[] => uris.map((uri) => new URL(uri).host);
@@ -48,15 +59,14 @@ const handleRegister = async (request: Request): Promise<Response> => {
       { status: 429, headers: { "Retry-After": String(budget.retryAfterSeconds), "Cache-Control": "no-store" } },
     );
   }
-  registerLimiter.record(clientKey, now);
-
   let parsed: Awaited<ReturnType<typeof readJsonWithinLimit>>;
   try {
     parsed = await readJsonWithinLimit(request, MAX_BODY_BYTES);
   } catch {
-    return refuse("invalid_client_metadata", "The request body is not valid JSON.");
+    return refuseLogged(clientKey, undefined, "invalid_client_metadata", "The request body is not valid JSON.");
   }
   if (!parsed.ok) {
+    log("warn", { event: "oauth_register_refused", error: "invalid_client_metadata", description: "too large", clientKey });
     return NextResponse.json(
       { error: "invalid_client_metadata", error_description: "Client metadata is larger than 8 KB." },
       { status: 413, headers: { "Cache-Control": "no-store" } },
@@ -64,10 +74,12 @@ const handleRegister = async (request: Request): Promise<Response> => {
   }
 
   const problem = findRegistrationProblem(parsed.value, isAllowedRedirectUri);
-  if (problem) return refuse(problem.error, problem.description);
+  if (problem) return refuseLogged(clientKey, parsed.value, problem.error, problem.description);
 
   const metadata = OAuthClientMetadataSchema.safeParse(parsed.value);
-  if (!metadata.success) return refuse("invalid_client_metadata", "The client metadata is malformed.");
+  if (!metadata.success) {
+    return refuseLogged(clientKey, parsed.value, "invalid_client_metadata", "The client metadata is malformed.");
+  }
 
   // Stored exactly as received: they passed the canonical-form check above.
   const redirectUris = metadata.data.redirect_uris;
@@ -75,6 +87,9 @@ const handleRegister = async (request: Request): Promise<Response> => {
   const created = await prisma.oAuthClient.create({
     data: { clientId: newSecret("btoc_"), clientName, redirectUris },
   });
+  // Charged only once a client exists: a refusal writes nothing, and charging it let ten refused
+  // attempts lock an address out for an hour behind a 429 that hid the real error.
+  registerLimiter.record(clientKey, now);
   try {
     await pruneStaleOAuthState(new Date(now));
   } catch (error) {
