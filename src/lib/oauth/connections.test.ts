@@ -5,9 +5,16 @@ type TokenRow = Record<string, unknown> & { id: string };
 const store = vi.hoisted(() => ({ tokens: [] as Record<string, unknown>[], codes: [] as Record<string, unknown>[] }));
 const tokens = () => store.tokens as TokenRow[];
 
-/** Equality-only `where`, which is all these functions use. */
-const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
-  Object.entries(where).every(([k, v]) => row[k] === v);
+/** The `where` subset these functions use: equality, `{ gt }` on dates, and `OR`. */
+const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+  Object.entries(where).every(([k, v]) => {
+    if (k === "OR") return (v as Record<string, unknown>[]).some((alt) => matches(row, alt));
+    if (v && typeof v === "object" && "gt" in v) {
+      const cell = row[k];
+      return cell instanceof Date && cell > (v as { gt: Date }).gt;
+    }
+    return row[k] === v;
+  });
 
 /** Yield once so two concurrent callers interleave the way two requests would. */
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -56,6 +63,7 @@ import {
   revokeConnection,
   rotateConnection,
 } from "@/lib/oauth/connections";
+import { prisma } from "@/lib/prisma";
 import { sha256Hex } from "@/lib/oauth/secrets";
 
 const T0 = new Date("2026-11-30T00:00:00.000Z");
@@ -186,6 +194,20 @@ describe("rotateConnection", () => {
     const winner = results.find((r) => r.status === "ok");
     if (winner?.status !== "ok") throw new Error("no winner");
     expect(tokens()[0].tokenHash).toBe(sha256Hex(winner.accessToken));
+  });
+
+  it("keys the rotation on the old hash, live rows only, and the deadline (defence in depth)", async () => {
+    const first = await createConnection(base);
+    const spy = vi.spyOn(prisma.mcpToken, "updateMany");
+    const now = at(1000);
+    await rotateConnection(first.refreshToken, "c1", now);
+    expect(spy.mock.calls[0]?.[0]?.where).toEqual({
+      id: "t0",
+      refreshTokenHash: sha256Hex(first.refreshToken),
+      revokedAt: null,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    });
+    spy.mockRestore();
   });
 
   it("charges a refresh token that matches no row at all", async () => {

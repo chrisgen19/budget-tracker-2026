@@ -8,8 +8,16 @@ const store = vi.hoisted(() => ({
 }));
 const mocks = vi.hoisted(() => ({ findClient: vi.fn(), claim: vi.fn() }));
 
-const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
-  Object.entries(where).every(([k, v]) => row[k] === v);
+/** The `where` subset these functions use: equality, `{ gt }` on dates, and `OR`. */
+const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+  Object.entries(where).every(([k, v]) => {
+    if (k === "OR") return (v as Record<string, unknown>[]).some((alt) => matches(row, alt));
+    if (v && typeof v === "object" && "gt" in v) {
+      const cell = row[k];
+      return cell instanceof Date && cell > (v as { gt: Date }).gt;
+    }
+    return row[k] === v;
+  });
 
 vi.mock("@/lib/prisma", () => {
   const client = {
@@ -45,6 +53,7 @@ vi.mock("@/lib/prisma", () => {
 vi.mock("@/lib/oauth/clients", () => ({ findClient: mocks.findClient }));
 vi.mock("@/lib/oauth/codes", () => ({ claimAuthorizationCode: mocks.claim }));
 
+import { prisma } from "@/lib/prisma";
 import { tokenLimiter } from "@/lib/oauth/connections";
 import { s256Challenge } from "@/lib/oauth/secrets";
 import { POST } from "./route";
@@ -196,7 +205,7 @@ describe("authorization_code grant", () => {
     expect(store.tokens[0].revokedAt).toBeInstanceOf(Date);
     const line = loggedLines().find((l) => l.includes("oauth_code_reuse"));
     expect(line).toBeDefined();
-    expect(JSON.parse(line ?? "{}")).toMatchObject({ revoked: true, tokenId });
+    expect(JSON.parse(line ?? "{}")).toMatchObject({ revoked: true, tokenId, presentingClientId: "c1" });
   });
 
   it("answers a reuse inside the race window without revoking anything (R6)", async () => {
@@ -337,7 +346,38 @@ describe("throttle", () => {
   });
 });
 
+describe("failures", () => {
+  it("answers a thrown error with 500 server_error, uncached, logging only the message", async () => {
+    const spy = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("db down"));
+    const res = await POST(form(codeGrant()));
+    await expectError(res, 500, "server_error");
+    const line = loggedLines().find((l) => l.includes("oauth_token_failed"));
+    expect(JSON.parse(line ?? "{}")).toEqual({ event: "oauth_token_failed", message: "db down" });
+    expect(loggedLines().join("\n")).not.toContain(VERIFIER);
+    spy.mockRestore();
+  });
+});
+
 describe("parsing", () => {
+  it.each(["grant_type", "code", "code_verifier", "redirect_uri", "client_id", "refresh_token", "scope", "resource"])(
+    "refuses a repeated %s with invalid_request, uncharged",
+    async (key) => {
+      const params = new URLSearchParams(codeGrant());
+      if (!params.has(key)) params.append(key, "first");
+      params.append(key, "again");
+      const make = () =>
+        new Request("http://localhost/api/oauth/token", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.7" },
+          body: params.toString(),
+        });
+      await expectError(await POST(make()), 400, "invalid_request");
+      expect(mocks.claim).not.toHaveBeenCalled();
+      for (let i = 0; i < 25; i += 1) await POST(make());
+      expect((await POST(form(codeGrant()))).status).toBe(200);
+    },
+  );
+
   it("refuses an unsupported grant_type", async () => {
     await expectError(await POST(form({ grant_type: "client_credentials", client_id: "btoc_one" })), 400, "unsupported_grant_type");
   });

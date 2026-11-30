@@ -19,7 +19,8 @@ type OAuthErrorCode =
   | "invalid_scope"
   | "invalid_target"
   | "unsupported_grant_type"
-  | "temporarily_unavailable";
+  | "temporarily_unavailable"
+  | "server_error";
 
 type Fields = Record<string, string>;
 
@@ -53,6 +54,18 @@ const tokenResponse = (t: { accessToken: string; refreshToken: string; expiresIn
     { status: 200, headers: NO_STORE },
   );
 
+/** Parameters that must not repeat (RFC 6749 section 3.2). */
+const SINGLE_VALUED = [
+  "grant_type",
+  "code",
+  "code_verifier",
+  "redirect_uri",
+  "client_id",
+  "refresh_token",
+  "scope",
+  "resource",
+] as const;
+
 /** Only string values survive, from either body format: OAuth parameters are all strings. */
 const toFields = (entries: Iterable<[string, unknown]>): Fields => {
   const fields: Fields = {};
@@ -70,6 +83,8 @@ const readFields = async (request: Request): Promise<Fields | Response> => {
     if (type === "application/x-www-form-urlencoded") {
       const read = await readFormDataWithinLimit(request, MAX_BODY_BYTES);
       if (!read.ok) return oauthError("invalid_request", "The request body is too large.", 413);
+      const repeated = SINGLE_VALUED.find((key) => read.value.getAll(key).length > 1);
+      if (repeated) return oauthError("invalid_request", `${repeated} must not be repeated.`);
       return toFields(read.value.entries());
     }
     if (type === "application/json") {
@@ -106,7 +121,9 @@ const refuseReusedCode = async (issuedTokenId: string | null, ctx: Context): Pro
   if (issuedTokenId) await revokeConnection(issuedTokenId, ctx.now);
   log("warn", {
     event: "oauth_code_reuse",
-    clientName: ctx.client.clientName,
+    // The client presenting the code, which need not be the one it was issued to.
+    presentingClientId: ctx.client.id,
+    presentingClientName: ctx.client.clientName,
     tokenId: issuedTokenId,
     revoked: issuedTokenId !== null,
   });
@@ -168,8 +185,7 @@ const refreshGrant = async (fields: Fields, ctx: Context): Promise<Response> => 
   return tokenResponse(result);
 };
 
-/** OAuth 2.1 token endpoint for public clients: code exchange with PKCE, and refresh rotation. */
-export async function POST(request: Request): Promise<Response> {
+const handleTokenRequest = async (request: Request): Promise<Response> => {
   const now = new Date();
   const clientKey = readClientKey(request.headers);
 
@@ -202,4 +218,20 @@ export async function POST(request: Request): Promise<Response> {
 
   const ctx: Context = { now, client, charge };
   return grantType === "authorization_code" ? exchangeCode(fields, ctx) : refreshGrant(fields, ctx);
+};
+
+/**
+ * OAuth 2.1 token endpoint for public clients: code exchange with PKCE, and refresh rotation.
+ * A thrown error still answers in OAuth's shape and uncached, logging only its message.
+ */
+export async function POST(request: Request): Promise<Response> {
+  try {
+    return await handleTokenRequest(request);
+  } catch (error) {
+    log("warn", {
+      event: "oauth_token_failed",
+      message: error instanceof Error ? error.message : "unknown",
+    });
+    return oauthError("server_error", "The token request could not be completed.", 500);
+  }
 }

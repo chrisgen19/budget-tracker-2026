@@ -172,7 +172,13 @@ export const rotateConnection = async (
   const pair = mintPair();
   const { accessExpiresAt, expiresIn } = accessDeadline(now, row.expiresAt);
   const { count } = await prisma.mcpToken.updateMany({
-    where: { id: row.id, refreshTokenHash: oldHash, revokedAt: null },
+    where: {
+      id: row.id,
+      refreshTokenHash: oldHash,
+      revokedAt: null,
+      // Defence in depth: the read above already refused a row past its deadline.
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
     data: { ...pair.columns, previousRefreshTokenHash: oldHash, refreshedAt: now, accessExpiresAt },
   });
   if (count !== 1) return judgeStaleRefresh(oldHash, clientDbId, now);
