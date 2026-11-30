@@ -3,6 +3,7 @@ import { Prisma, type TransactionSource } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { authFailureBudget, readClientKey, recordAuthFailure } from "./auth-throttle";
 import { parseScopes, type McpScope } from "./scopes";
+import { toMcpTokenRecord } from "./token-record";
 
 /** Distinctive prefix so a leaked token is greppable and recognisable in a config file. */
 const TOKEN_PREFIX = "btmcp_";
@@ -134,7 +135,7 @@ export const mintMcpToken = async (params: {
     select: mcpTokenSelect,
   });
 
-  return { token, record };
+  return { token, record: toMcpTokenRecord(record) };
 };
 
 /** Fields safe to return to the browser. Deliberately excludes `tokenHash`. */
@@ -148,6 +149,8 @@ export const mcpTokenSelect = {
   revokedAt: true,
   lastUsedAt: true,
   createdAt: true,
+  // Raw redirect URIs are reduced to a host by `toMcpTokenRecord` before they reach a response.
+  oauthClient: { select: { clientName: true, redirectUris: true } },
 } as const;
 
 /** Extract the credential from an `Authorization: Bearer <token>` header. */

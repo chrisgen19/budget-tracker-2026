@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, Plug } from "lucide-react";
+import { Ban, Check, Copy, Plug } from "lucide-react";
+import { useToast } from "@/components/ui/toast";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { McpTokenCreate } from "@/components/profile/mcp-token-create";
 import { McpTokenList, type McpTokenRecord } from "@/components/profile/mcp-token-list";
@@ -18,6 +19,7 @@ import {
 } from "@/hooks/mcp-tokens-api";
 
 export function McpTokensForm() {
+  const { showToast } = useToast();
   const [tokens, setTokens] = useState<McpTokenRecord[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState("");
@@ -100,7 +102,9 @@ export function McpTokensForm() {
         (current ?? []).map((token) => (token.id === record.id ? record : token))
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to revoke token");
+      // A connection's Disconnect sits in its own section, away from the banner above.
+      if (revoking.oauthClient) showToast("Could not disconnect. Please try again.", "error");
+      else setError(err instanceof Error ? err.message : "Failed to revoke token");
     } finally {
       setRevokingId(null);
       setRevoking(null);
@@ -166,6 +170,25 @@ export function McpTokensForm() {
     }
   };
 
+  /** Skeleton while loading, nothing after a failed load (the retry panel says so), else the list. */
+  const renderList = (kind: "connections" | "manual") =>
+    loadFailed ? null : tokens === null ? (
+      <div className="space-y-3" aria-hidden>
+        <div className="h-20 bg-cream-200 rounded-xl animate-shimmer" />
+      </div>
+    ) : (
+      <McpTokenList
+        tokens={tokens}
+        kind={kind}
+        revokingId={revokingId}
+        deletingId={deletingId}
+        onRevoke={setRevoking}
+        onDelete={setDeleting}
+        changingExpiryId={changingExpiryId}
+        onChangeExpiry={handleChangeExpiry}
+      />
+    );
+
   return (
     <div className="card p-6">
       <div className="mb-5">
@@ -217,35 +240,29 @@ export function McpTokensForm() {
           onReload={load}
         />
 
-        <McpTokenCreate onCreate={handleCreate} creating={creating} />
-
-        {loadFailed ? (
+        {loadFailed && (
           <div className="p-4 rounded-xl border border-dashed border-cream-300 text-center">
             <p className="text-sm text-warm-400">Could not load your tokens.</p>
             <button
               type="button"
               onClick={load}
-              className="mt-2 text-xs font-medium text-amber-dark hover:text-amber underline"
+              className="mt-2 min-h-11 px-3 text-xs font-medium text-amber-dark hover:text-amber underline"
             >
               Try again
             </button>
           </div>
-        ) : tokens === null ? (
-          <div className="space-y-3" aria-hidden>
-            <div className="h-20 bg-cream-200 rounded-xl animate-shimmer" />
-            <div className="h-20 bg-cream-200 rounded-xl animate-shimmer" />
-          </div>
-        ) : (
-          <McpTokenList
-            tokens={tokens}
-            revokingId={revokingId}
-            deletingId={deletingId}
-            onRevoke={setRevoking}
-            onDelete={setDeleting}
-            changingExpiryId={changingExpiryId}
-            onChangeExpiry={handleChangeExpiry}
-          />
         )}
+
+        <section className="space-y-3">
+          <h3 className="text-sm font-medium text-warm-700">Connected apps</h3>
+          {renderList("connections")}
+        </section>
+
+        <section className="space-y-3">
+          <h3 className="text-sm font-medium text-warm-700">Tokens</h3>
+          <McpTokenCreate onCreate={handleCreate} creating={creating} />
+          {renderList("manual")}
+        </section>
 
         <p className="text-xs text-warm-400 flex items-start gap-1.5">
           <Plug className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -260,14 +277,22 @@ export function McpTokensForm() {
         open={revoking !== null}
         onClose={() => setRevoking(null)}
         onConfirm={handleRevoke}
-        title="Revoke this token?"
+        title={revoking?.oauthClient ? "Disconnect this app?" : "Revoke this token?"}
         message={
-          <>
-            Any client using <strong>{revoking?.name}</strong> stops working immediately. This
-            cannot be undone, and you would need to create a new token.
-          </>
+          revoking?.oauthClient ? (
+            <>
+              <strong>{revoking.oauthClient.name}</strong> loses access immediately. This cannot
+              be undone: to use it again, click Connect in Claude and approve it afresh.
+            </>
+          ) : (
+            <>
+              Any client using <strong>{revoking?.name}</strong> stops working immediately. This
+              cannot be undone, and you would need to create a new token.
+            </>
+          )
         }
-        confirmLabel="Revoke"
+        confirmLabel={revoking?.oauthClient ? "Disconnect" : "Revoke"}
+        confirmIcon={revoking?.oauthClient ? Ban : undefined}
         loading={revokingId !== null}
       />
 
@@ -275,12 +300,13 @@ export function McpTokensForm() {
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         onConfirm={handleDelete}
-        title="Delete this token?"
+        title={deleting?.oauthClient ? "Delete this connection?" : "Delete this token?"}
         message={
           <>
-            <strong>{deleting?.name}</strong> already cannot be used, so nothing stops working.
-            Any transactions it created stay exactly as they are, but you will no longer be able
-            to tell which token wrote them.
+            <strong>{deleting?.oauthClient?.name ?? deleting?.name}</strong> already cannot be
+            used, so nothing stops working. Any transactions it created stay exactly as they are,
+            but you will no longer be able to tell which{" "}
+            {deleting?.oauthClient ? "connection" : "token"} wrote them.
           </>
         }
         confirmLabel="Delete"

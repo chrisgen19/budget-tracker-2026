@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getAuthUserId } from "@/lib/session";
 import { mcpTokenSelect, mintMcpToken } from "@/lib/mcp/tokens";
+import { toMcpTokenRecord } from "@/lib/mcp/token-record";
 import { createMcpTokenSchema } from "@/lib/validations";
 
 export async function GET() {
@@ -14,7 +15,7 @@ export async function GET() {
     orderBy: { createdAt: "desc" },
   });
 
-  return NextResponse.json({ tokens });
+  return NextResponse.json({ tokens: tokens.map(toMcpTokenRecord) });
 }
 
 export async function POST(request: Request) {
