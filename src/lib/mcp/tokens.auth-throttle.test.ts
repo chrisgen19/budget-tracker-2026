@@ -166,6 +166,32 @@ describe("authenticateMcpRequest throttling", () => {
     expect(result).toEqual({ ok: false, failure: { reason: "MISSING" } });
   });
 
+  /**
+   * The budget must be read after the lookup, never carried across it. With a snapshot taken
+   * before `findUnique`, a burst of 200 concurrent unknown-token requests each saw an open
+   * budget and each answered 401: 200 attempts against a ceiling of 20, measured.
+   */
+  it("holds the ceiling against a concurrent burst of unknown tokens", async () => {
+    // Resolve on a later tick, the way a real query does, so every request in the burst is
+    // suspended at the await together.
+    mocks.findUnique.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(null), 5))
+    );
+
+    const BURST = 200;
+    const results = await Promise.all(
+      Array.from({ length: BURST }, () => authenticateMcpRequest(withToken("btmcp_nope"), NOW))
+    );
+    const reasons = results.map((result) => (result.ok ? "OK" : result.failure.reason));
+
+    expect(reasons.filter((reason) => reason === "INVALID")).toHaveLength(
+      MCP_AUTH_THROTTLE.maxFailures
+    );
+    expect(reasons.filter((reason) => reason === "RATE_LIMITED")).toHaveLength(
+      BURST - MCP_AUTH_THROTTLE.maxFailures
+    );
+  });
+
   /** A revoked or expired token is charged to the per-token limiter, not to this one. */
   it("leaves the revoked branch to the per-token limiter", async () => {
     mocks.findUnique.mockResolvedValue({ ...liveTokenRow(), revokedAt: new Date("2026-01-01") });

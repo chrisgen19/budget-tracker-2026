@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   authFailureBudget,
+  authThrottleSize,
   MCP_AUTH_THROTTLE,
   readClientKey,
   recordAuthFailure,
@@ -54,6 +55,61 @@ describe("readClientKey", () => {
       "x-real-ip": "203.0.113.9",
     });
     expect(readClientKey(headers)).toBe("203.0.113.7");
+  });
+
+  /**
+   * The /64 is the smallest block a client is routinely delegated, and many get a /56 or /48.
+   * Keying on all 128 bits lets one client change the low half per request and meet a fresh
+   * budget every time, which is no ceiling at all.
+   */
+  it("collapses IPv6 addresses to their /64 prefix", () => {
+    const first = readClientKey(new Headers({ "x-forwarded-for": "2001:db8:1234:5678::1" }));
+    const second = readClientKey(
+      new Headers({ "x-forwarded-for": "2001:db8:1234:5678:aaaa:bbbb:cccc:dddd" })
+    );
+
+    expect(first).toBe("2001:db8:1234:5678");
+    expect(second).toBe(first);
+  });
+
+  it("keeps different /64s apart", () => {
+    const first = readClientKey(new Headers({ "x-forwarded-for": "2001:db8:1234:5678::1" }));
+    const second = readClientKey(new Headers({ "x-forwarded-for": "2001:db8:1234:9999::1" }));
+    expect(first).not.toBe(second);
+  });
+
+  it("expands a compressed prefix the same way however it is written", () => {
+    expect(readClientKey(new Headers({ "x-forwarded-for": "2001:db8::1" }))).toBe("2001:db8:0:0");
+    expect(readClientKey(new Headers({ "x-forwarded-for": "2001:0db8:0000:0000::1" }))).toBe(
+      "2001:db8:0:0"
+    );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "::1" }))).toBe("0:0:0:0");
+  });
+
+  /** One client must not hold two budgets by switching representation. */
+  it("collapses an IPv4-mapped address to its IPv4 form", () => {
+    expect(readClientKey(new Headers({ "x-forwarded-for": "::ffff:203.0.113.7" }))).toBe(
+      "203.0.113.7"
+    );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "203.0.113.7" }))).toBe("203.0.113.7");
+  });
+
+  it("strips a port and a zone id", () => {
+    expect(readClientKey(new Headers({ "x-forwarded-for": "203.0.113.7:51324" }))).toBe(
+      "203.0.113.7"
+    );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "[2001:db8:1:2::1]:443" }))).toBe(
+      "2001:db8:1:2"
+    );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "fe80::1%eth0" }))).toBe("fe80:0:0:0");
+  });
+
+  /** An unparseable value is still a stable identifier, so it buckets rather than escaping. */
+  it("passes through anything that is not an address", () => {
+    expect(readClientKey(new Headers({ "x-forwarded-for": "not-an-address" }))).toBe(
+      "not-an-address"
+    );
+    expect(readClientKey(new Headers({ "x-forwarded-for": "2001:db8:::1" }))).toBe("2001:db8:::1");
   });
 
   /** A shared bucket, never an exemption: a proxy that stops forwarding must not unmeter it. */
@@ -139,26 +195,64 @@ describe("authFailureBudget", () => {
 });
 
 describe("tracked client ceiling", () => {
-  it("keeps memory bounded as distinct clients arrive", () => {
-    for (let client = 0; client < MCP_AUTH_THROTTLE.maxTrackedClients + 500; client += 1) {
-      recordAuthFailure(`10.0.0.${client}`, T0);
+  /** Spray one failure each from `count` distinct addresses, none repeating. */
+  const spray = (count: number, now: number) => {
+    for (let client = 0; client < count; client += 1) {
+      recordAuthFailure(`10.${(client >> 16) & 255}.${(client >> 8) & 255}.${client & 255}`, now);
     }
-    // Nothing exposes the map, so the ceiling is observed through the eviction it forces: the
-    // oldest entries are gone while the newest survive.
-    expect(authFailureBudget("10.0.0.0", T0).exhausted).toBe(false);
+  };
+
+  it("keeps the map at or below the ceiling", () => {
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients + 500, T0);
+    expect(authThrottleSize()).toBeLessThanOrEqual(MCP_AUTH_THROTTLE.maxTrackedClients);
   });
 
-  /** Lapsed entries are dead weight and must go before a live window is sacrificed. */
-  it("evicts lapsed windows ahead of live ones", () => {
-    for (let client = 0; client < MCP_AUTH_THROTTLE.maxTrackedClients; client += 1) {
-      recordAuthFailure(`10.0.0.${client}`, T0);
-    }
+  /**
+   * The property an eviction policy has to preserve, and the one "evict the oldest" destroys.
+   * The oldest window belongs to whoever started failing first, which is the flooder, so
+   * spraying cheap addresses bought it a fresh budget. Measured at 0 of 20 before the fix.
+   */
+  it("does not return an exhausted client to a fresh budget when the map fills", () => {
+    const flooder = "203.0.113.7";
+    exhaust(flooder, T0);
+    expect(authFailureBudget(flooder, T0).exhausted).toBe(true);
+
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients, T0 + 1);
+
+    expect(authFailureBudget(flooder, T0 + 1).exhausted).toBe(true);
+  });
+
+  /** Saturation stops metering *new* addresses. Stated so a change to it is deliberate. */
+  it("leaves a new client untracked while saturated rather than displacing a live one", () => {
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients, T0);
+
+    const latecomer = "203.0.113.9";
+    exhaust(latecomer, T0);
+
+    expect(authFailureBudget(latecomer, T0).exhausted).toBe(false);
+    expect(authThrottleSize()).toBe(MCP_AUTH_THROTTLE.maxTrackedClients);
+  });
+
+  it("reclaims capacity once windows lapse", () => {
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients, T0);
+
+    // Past the window, so every sprayed entry is dead, and past the sweep interval, so a
+    // saturated map is allowed to collect them.
+    const later = T0 + MCP_AUTH_THROTTLE.windowMs + MCP_AUTH_THROTTLE.sweepIntervalMs;
+    const latecomer = "203.0.113.9";
+    exhaust(latecomer, later);
+
+    expect(authFailureBudget(latecomer, later).exhausted).toBe(true);
+  });
+
+  /** A key already holding a slot restarts its own window; capacity is not in question. */
+  it("lets a tracked client restart its window even while saturated", () => {
+    const tracked = "10.0.0.0";
+    spray(MCP_AUTH_THROTTLE.maxTrackedClients, T0);
 
     const later = T0 + MCP_AUTH_THROTTLE.windowMs;
-    const survivor = "203.0.113.7";
-    exhaust(survivor, later);
-    recordAuthFailure("203.0.113.8", later);
+    exhaust(tracked, later);
 
-    expect(authFailureBudget(survivor, later).exhausted).toBe(true);
+    expect(authFailureBudget(tracked, later).exhausted).toBe(true);
   });
 });
