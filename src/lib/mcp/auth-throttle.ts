@@ -42,11 +42,24 @@ const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /**
  * Failed attempts per client per window before refusals become 429s.
  *
- * Generous for a person pasting a token wrong and ruinous for a loop: the client behind the
- * incident averaged roughly 1.5 failures a minute, so it exhausts this inside the first minute
- * of every window and spends the remaining fourteen being told to wait.
+ * Lowered from 20 to 10 after measuring the client this was built for. Twenty was picked from
+ * the 30-day average of ~3,700 failures a day, which is ~38 per window and comfortably over the
+ * line. The surviving client runs far slower: measured over 30 minutes on 2026-11-30 it looped
+ * at **~1 failure a minute, 15 per window**, and sat just under the ceiling without ever
+ * tripping it. A guard set above the thing it guards against is not a guard.
+ *
+ * Ten still leaves room for the legitimate ways to reach this at all, and there are fewer of
+ * them than it looks. Only `MISSING` and `INVALID` are charged here, so a working client spends
+ * nothing, and a **revoked or expired** credential spends nothing either -- those find their row
+ * and are metered by the per-token limiter instead (`tokens.ts` returns from both branches
+ * without calling `chargeAuthFailure`). What is left is a credential matching no row at all: a
+ * mistyped or truncated paste, a token that has since been re-minted, or one hard-deleted with
+ * `?permanent=true`. Ten of those inside a quarter of an hour is already well past fumbling.
+ *
+ * The cost of being wrong is also mild in a way the per-token limiter's is not: this refusal is
+ * a 429 with `Retry-After` on a request that was already going to be refused, never a lost write.
  */
-const MAX_FAILURES_PER_WINDOW = 20;
+const MAX_FAILURES_PER_WINDOW = 10;
 
 /**
  * Distinct clients tracked at once. A bound on memory, not on policy: an entry is ~100 bytes, so

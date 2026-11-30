@@ -4,8 +4,10 @@ All notable development history for the Budget Tracker app.
 
 ## 2026-11-30 - Unauthenticated MCP requests are rate limited per client address
 
-- **`/api/mcp` now answers 429 with `Retry-After` after 20 failed authentication attempts from
-  one address in 15 minutes.** The per-token limiter can only charge a request whose credential
+- **`/api/mcp` now answers 429 with `Retry-After` after 10 failed authentication attempts from
+  one address in 15 minutes.** (Shipped at 20; lowered to 10 the same day after the deployed
+  throttle did not fire -- the surviving client loops at ~1 failure a minute, 15 per window,
+  which sat just under the original ceiling.) The per-token limiter can only charge a request whose credential
   matches a row, so the `MISSING` and `INVALID` branches ahead of it were unbounded: the 30 days
   to 2026-11-29 carried 111.99K free 401s from a single looping client, with 109.31K 404s from
   the OAuth discovery cascade each one provoked. The 404s are a separate path and are unchanged.
