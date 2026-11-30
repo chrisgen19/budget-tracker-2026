@@ -63,6 +63,17 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // The OAuth Allow screen must never be framed: a framed page could click-jack an Allow.
+        // Both headers, since old browsers ignore `frame-ancestors`. `no-store` keeps the page
+        // (which names the user and carries the PKCE challenge) out of shared and disk caches.
+        source: "/oauth/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Cache-Control", value: "no-store" },
+        ],
+      },
+      {
         // `:path*` matches the bare `/tg` as well, so it has to be excluded here too or the two
         // rules both apply and the DENY wins.
         source: "/((?!tg$|tg/).*)",
