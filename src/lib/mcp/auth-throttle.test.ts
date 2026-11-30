@@ -156,6 +156,37 @@ describe("authFailureBudget", () => {
     expect(authFailureBudget(key, T0).exhausted).toBe(true);
   });
 
+  /**
+   * Pins the ceiling *below* the rate this was built to catch, which nothing else does.
+   *
+   * Every other test here loops to `MCP_AUTH_THROTTLE.maxFailures`, so it passes at any value --
+   * verified by running the suite green at 3, 7 and 37. That is correct for those cases and
+   * useless for this one: the whole reason the ceiling came down from 20 to 10 is that the
+   * surviving client looped at ~1 failure a minute, reaching only 15 in a 15-minute window, and
+   * so never tripped it. Setting the constant back to 16 or above silently reopens exactly that.
+   *
+   * So this replays the measured pattern rather than the constant, and fails for any ceiling a
+   * once-a-minute client cannot reach inside one window.
+   */
+  it("exhausts within one window at the rate the surviving client actually ran", () => {
+    const key = "203.0.113.7";
+    const ONE_MINUTE = 60_000;
+    const minutesInWindow = MCP_AUTH_THROTTLE.windowMs / ONE_MINUTE;
+
+    let exhaustedAtMinute: number | null = null;
+    for (let minute = 0; minute < minutesInWindow; minute += 1) {
+      const now = T0 + minute * ONE_MINUTE;
+      if (authFailureBudget(key, now).exhausted) {
+        exhaustedAtMinute = minute;
+        break;
+      }
+      recordAuthFailure(key, now);
+    }
+
+    expect(exhaustedAtMinute).not.toBeNull();
+    expect(exhaustedAtMinute).toBeLessThan(minutesInWindow);
+  });
+
   it("reports a Retry-After covering the rest of the window", () => {
     const key = "203.0.113.7";
     exhaust(key, T0);
