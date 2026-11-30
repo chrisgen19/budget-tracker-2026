@@ -33,6 +33,14 @@ const serwist = new Serwist({
       },
       handler: new NetworkOnly(),
     },
+    // OAuth discovery documents. Public, but a stale copy would pin a client to an old issuer or
+    // endpoint list, and Serwist's defaultCache would otherwise treat them as cacheable.
+    {
+      matcher({ url, sameOrigin }: { url: URL; sameOrigin: boolean }) {
+        return sameOrigin && url.pathname.startsWith("/.well-known/");
+      },
+      handler: new NetworkOnly(),
+    },
     // Authenticated page routes — HTML/RSC payloads contain user data via UserProvider, or (for
     // the Telegram Mini App) via initData-authenticated fetches. The list lives in
     // src/lib/protected-paths.ts so a test can assert it: this file cannot be imported under

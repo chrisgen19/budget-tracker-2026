@@ -5,6 +5,8 @@ import { Ban, CalendarClock, ChevronDown, ChevronRight, KeyRound, Trash2 } from 
 import { cn } from "@/lib/utils";
 import { MCP_SCOPE_LABELS, type McpScope } from "@/lib/mcp/scopes";
 import { isTokenDead } from "@/lib/mcp/token-status";
+import { formatDate } from "@/lib/mcp/token-format";
+import { McpConnectionRow } from "@/components/profile/mcp-connection-row";
 import { McpTokenExpiryEditor } from "@/components/profile/mcp-token-expiry-editor";
 import { HIT_AREA } from "@/components/profile/mcp-write-access";
 
@@ -19,10 +21,9 @@ export interface McpTokenRecord {
   revokedAt: string | null;
   lastUsedAt: string | null;
   createdAt: string;
+  /** Set for a connection made through the OAuth Allow screen; `null` for a pasted token. */
+  oauthClient?: { name: string; redirectHost: string } | null;
 }
-
-const formatDate = (value: string | null) =>
-  value ? new Date(value).toLocaleDateString(undefined, { dateStyle: "medium" }) : null;
 
 /** Revoked and expired both mean "this no longer works", but only one of them is reversible
  *  by minting a longer-lived token, so the row says which it is. */
@@ -37,8 +38,13 @@ const statusOf = (token: McpTokenRecord): { label: string; dead: boolean } => {
   return { label: `${expiry} · ${used}`, dead: false };
 };
 
+const CONNECTIONS_EMPTY =
+  "Click Connect in Claude to add one. Each renews itself until it expires.";
+
 interface McpTokenListProps {
   tokens: McpTokenRecord[];
+  /** Which half of `tokens` this list shows: OAuth connections or manually minted tokens. */
+  kind?: "connections" | "manual";
   revokingId: string | null;
   deletingId: string | null;
   onRevoke: (token: McpTokenRecord) => void;
@@ -51,7 +57,8 @@ interface McpTokenListProps {
 }
 
 export function McpTokenList({
-  tokens,
+  tokens: allTokens,
+  kind = "manual",
   revokingId,
   deletingId,
   onRevoke,
@@ -73,10 +80,15 @@ export function McpTokenList({
     if (await onChangeExpiry(token, expiresInDays)) setEditingExpiryId(null);
   };
 
+  const connections = kind === "connections";
+  const tokens = allTokens.filter((token) => Boolean(token.oauthClient) === connections);
+
   if (tokens.length === 0) {
     return (
       <p className="text-sm text-warm-400 p-4 rounded-xl border border-dashed border-cream-300 text-center">
-        No tokens yet. Create one to connect Claude Desktop or Claude Code.
+        {connections
+          ? CONNECTIONS_EMPTY
+          : "No tokens yet. Create one to connect Claude Desktop or Claude Code."}
       </p>
     );
   }
@@ -86,6 +98,20 @@ export function McpTokenList({
 
   const row = (token: McpTokenRecord) => {
     const status = statusOf(token);
+    if (connections) {
+      return (
+        <McpConnectionRow
+          key={token.id}
+          token={token}
+          dead={status.dead}
+          busy={revokingId === token.id || deletingId === token.id}
+          onDisconnect={onRevoke}
+          onDelete={onDelete}
+          changingExpiry={changingExpiryId === token.id}
+          onChangeExpiry={onChangeExpiry}
+        />
+      );
+    }
     const editing = !status.dead && editingExpiryId === token.id;
     return (
       <li
@@ -172,7 +198,9 @@ export function McpTokenList({
         <ul className="space-y-3">{live.map(row)}</ul>
       ) : (
         <p className="text-sm text-warm-400 p-4 rounded-xl border border-dashed border-cream-300 text-center">
-          No tokens in use. Create one to connect Claude Desktop or Claude Code.
+          {connections
+            ? CONNECTIONS_EMPTY
+            : "No tokens in use. Create one to connect Claude Desktop or Claude Code."}
         </p>
       )}
 
@@ -189,7 +217,7 @@ export function McpTokenList({
             ) : (
               <ChevronRight className="w-3.5 h-3.5" />
             )}
-            {dead.length} revoked or expired
+            {dead.length} {connections ? "disconnected or expired" : "revoked or expired"}
           </button>
 
           {showDead && (
@@ -198,7 +226,7 @@ export function McpTokenList({
               <p className="text-xs text-warm-400 mt-3">
                 These cannot be used. Deleting one removes it from this list for good; any
                 transactions it created stay exactly as they are, but you will no longer be able
-                to tell which token wrote them.
+                to tell which {connections ? "connection" : "token"} wrote them.
               </p>
             </>
           )}

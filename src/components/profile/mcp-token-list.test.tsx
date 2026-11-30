@@ -17,13 +17,26 @@ const token = (over: Partial<McpTokenRecord> = {}): McpTokenRecord => ({
 const revoked = (over: Partial<McpTokenRecord> = {}) =>
   token({ id: "tok_dead", name: "Old token", revokedAt: "2026-08-10T00:00:00.000Z", ...over });
 
-const renderList = (tokens: McpTokenRecord[]) => {
+const connection = (over: Partial<McpTokenRecord> = {}): McpTokenRecord =>
+  token({
+    id: "conn_1",
+    name: "Claude Code (localhost)",
+    prefix: "btoa_abc123",
+    oauthClient: { name: "Claude Code", redirectHost: "localhost:54321" },
+    scopes: ["budget:read", "transactions:write"],
+    lastUsedAt: null,
+    expiresAt: "2099-01-01T00:00:00.000Z",
+    ...over,
+  });
+
+const renderList = (tokens: McpTokenRecord[], kind: "connections" | "manual" = "manual") => {
   const onRevoke = vi.fn();
   const onDelete = vi.fn();
   const onChangeExpiry = vi.fn().mockResolvedValue(true);
   render(
     <McpTokenList
       tokens={tokens}
+      kind={kind}
       revokingId={null}
       deletingId={null}
       onRevoke={onRevoke}
@@ -146,5 +159,66 @@ describe("McpTokenList", () => {
 
       expect(screen.queryByRole("button", { name: /change expiry/i })).toBeNull();
     });
+  });
+});
+
+describe("McpTokenList connections", () => {
+  it("shows the app name, return host and what it can do", () => {
+    renderList([connection({ lastUsedAt: new Date(Date.now() - 2 * 3600_000).toISOString() })], "connections");
+
+    expect(screen.getByText("Claude Code")).toBeDefined();
+    expect(screen.getByText("localhost:54321")).toBeDefined();
+    expect(screen.getByText(/Connected .* · used 2h ago · expires /)).toBeDefined();
+  });
+
+  it("colours write scopes amber and read scopes neutral", () => {
+    renderList([connection()], "connections");
+
+    expect(screen.getByText("Add and edit transactions").className).toContain("bg-amber-light");
+    expect(screen.getByText("Budget").className).not.toContain("bg-amber-light");
+  });
+
+  it("colours receipts:scan amber too, since it spends scan credit", () => {
+    renderList([connection({ scopes: ["budget:read", "receipts:scan"] })], "connections");
+    expect(screen.getByText("Scan receipts").className).toContain("bg-amber-light");
+  });
+
+  it("says Disconnect, not Revoke, and passes the token on", () => {
+    const { onRevoke } = renderList([connection()], "connections");
+
+    expect(screen.queryByRole("button", { name: /revoke/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /disconnect/i }));
+    expect(onRevoke).toHaveBeenCalledWith(expect.objectContaining({ id: "conn_1" }));
+  });
+
+  it("keeps the expiry editor on a live connection", () => {
+    renderList([connection()], "connections");
+    expect(screen.getByRole("button", { name: /change expiry/i })).toBeDefined();
+  });
+
+  it("shows the empty state exactly", () => {
+    renderList([token()], "connections");
+    expect(
+      screen.getByText("Click Connect in Claude to add one. Each renews itself until it expires.")
+    ).toBeDefined();
+  });
+
+  it("keeps connections out of the manual list and tokens out of connections", () => {
+    renderList([token(), connection()], "manual");
+    expect(screen.getByText("Claude Desktop")).toBeDefined();
+    expect(screen.queryByText("Claude Code")).toBeNull();
+  });
+
+  it("folds a disconnected one away and offers permanent Delete there", () => {
+    const { onDelete } = renderList(
+      [connection({ id: "conn_dead", revokedAt: "2026-08-10T00:00:00.000Z" })],
+      "connections"
+    );
+
+    expect(screen.queryByText("Claude Code")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /1 disconnected or expired/i }));
+    expect(screen.getByText(/Disconnected /)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: /delete/i }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: "conn_dead" }));
   });
 });

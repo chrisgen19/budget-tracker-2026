@@ -67,7 +67,8 @@ describe("PROTECTED_PAGE_PATHS", () => {
       "/profile",
       "/preferences",
       "/admin",
-          "/tg",
+      "/oauth",
+      "/tg",
     ]);
   });
 
@@ -106,6 +107,11 @@ describe("PROTECTED_PAGE_PATHS", () => {
     // it has no NextAuth session to make its sensitivity obvious.
     expect(isProtectedPagePath("/tg")).toBe(true);
     expect(isProtectedPagePath("/tg/edit")).toBe(true);
+  });
+
+  it("covers the OAuth Allow screen", () => {
+    // It names the signed-in user and the app asking for access, and its query carries the PKCE challenge.
+    expect(isProtectedPagePath("/oauth/authorize")).toBe(true);
   });
 
   it("leaves genuinely public pages cacheable", () => {

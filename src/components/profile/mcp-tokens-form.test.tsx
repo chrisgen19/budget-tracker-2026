@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { McpTokensForm } from "@/components/profile/mcp-tokens-form";
 
@@ -20,6 +20,17 @@ const TOKEN = {
   revokedAt: null,
   lastUsedAt: null,
   createdAt: "2026-08-01T00:00:00.000Z",
+};
+
+const showToast = vi.fn();
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ showToast }) }));
+
+const CONNECTION = {
+  ...TOKEN,
+  id: "conn_1",
+  name: "Claude (claude.ai)",
+  prefix: "btoa_abc123",
+  oauthClient: { name: "Claude", redirectHost: "claude.ai" },
 };
 
 const ok = (body: unknown) =>
@@ -89,5 +100,52 @@ describe("McpTokensForm load failures", () => {
     await waitFor(() => expect(screen.getByText("Laptop token")).toBeDefined());
     expect(screen.queryByText(/Could not load/)).toBeNull();
     expect(screen.queryByText(/Could not read/)).toBeNull();
+  });
+});
+
+describe("McpTokensForm connected apps", () => {
+  it("puts Connected apps above Tokens, each row under its own heading", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/mcp/tokens")) return ok({ tokens: [TOKEN, CONNECTION] });
+        return ok({ mcpWritesEnabledUntil: null });
+      })
+    );
+
+    render(<McpTokensForm />);
+    await waitFor(() => expect(screen.getByText("Laptop token")).toBeDefined());
+
+    const connected = screen.getByRole("heading", { name: "Connected apps" });
+    const tokens = screen.getByRole("heading", { name: "Tokens" });
+    const app = screen.getByText("claude.ai");
+    const manual = screen.getByText("Laptop token");
+    const after = (a: Node, b: Node) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(after(connected, app)).toBeTruthy();
+    expect(after(app, tokens)).toBeTruthy();
+    expect(after(tokens, manual)).toBeTruthy();
+  });
+
+  it("confirms with connection wording and toasts when the disconnect fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "DELETE") return fail();
+        if (url.includes("/api/mcp/tokens")) return ok({ tokens: [CONNECTION] });
+        return ok({ mcpWritesEnabledUntil: null });
+      })
+    );
+
+    render(<McpTokensForm />);
+    await waitFor(() => expect(screen.getByText("claude.ai")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: /^disconnect$/i }));
+    expect(screen.getByText("Disconnect this app?")).toBeDefined();
+    const buttons = screen.getAllByRole("button", { name: /^disconnect$/i });
+    fireEvent.click(buttons[buttons.length - 1]);
+
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), "error"));
   });
 });

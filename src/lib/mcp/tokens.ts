@@ -3,6 +3,7 @@ import { Prisma, type TransactionSource } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { authFailureBudget, readClientKey, recordAuthFailure } from "./auth-throttle";
 import { parseScopes, type McpScope } from "./scopes";
+import { toMcpTokenRecord } from "./token-record";
 
 /** Distinctive prefix so a leaked token is greppable and recognisable in a config file. */
 const TOKEN_PREFIX = "btmcp_";
@@ -11,8 +12,15 @@ const TOKEN_PREFIX = "btmcp_";
  *  SHA-256 rather than a password KDF (see the `McpToken` model comment). */
 const TOKEN_BYTES = 32;
 
-/** How much of the plaintext is kept in the clear so the UI can identify a token later. */
-const PREFIX_KEEP = TOKEN_PREFIX.length + 6;
+/** Characters kept past the type prefix, so the UI can identify a token it can never show again. */
+const PREFIX_EXTRA_CHARS = 6;
+
+/**
+ * The `prefix` column for a token: its type prefix (`btmcp_`, `btoa_`) plus six characters of the
+ * random part. Shared with OAuth connection rows so both kinds follow one rule.
+ */
+export const tokenDisplayPrefix = (token: string, typePrefix: string): string =>
+  token.slice(0, typePrefix.length + PREFIX_EXTRA_CHARS);
 
 /** Fixed-window rate limit, per token.
  *
@@ -118,7 +126,7 @@ export const mintMcpToken = async (params: {
     data: {
       userId: params.userId,
       name: params.name,
-      prefix: token.slice(0, PREFIX_KEEP),
+      prefix: tokenDisplayPrefix(token, TOKEN_PREFIX),
       tokenHash: hashMcpToken(token),
       scopes: params.scopes,
       source: params.source ?? "MCP",
@@ -127,7 +135,7 @@ export const mintMcpToken = async (params: {
     select: mcpTokenSelect,
   });
 
-  return { token, record };
+  return { token, record: toMcpTokenRecord(record) };
 };
 
 /** Fields safe to return to the browser. Deliberately excludes `tokenHash`. */
@@ -141,6 +149,8 @@ export const mcpTokenSelect = {
   revokedAt: true,
   lastUsedAt: true,
   createdAt: true,
+  // Raw redirect URIs are reduced to a host by `toMcpTokenRecord` before they reach a response.
+  oauthClient: { select: { clientName: true, redirectUris: true } },
 } as const;
 
 /** Extract the credential from an `Authorization: Bearer <token>` header. */
@@ -258,6 +268,7 @@ const findPresentedToken = async (presented: string) => {
       tokenHash: true,
       revokedAt: true,
       expiresAt: true,
+      accessExpiresAt: true,
     },
   });
 
@@ -270,7 +281,7 @@ const findPresentedToken = async (presented: string) => {
  * Failure reasons are distinguished for logging, but callers must render every non-rate-limit
  * failure as a bare 401: telling an unauthenticated caller that its token exists but is revoked
  * confirms the token is real. That includes the `WWW-Authenticate` challenge, which is one
- * constant for every reason (`WWW_AUTHENTICATE` in `src/app/api/mcp/route.ts`) and must not be
+ * constant for every reason (`wwwAuthenticate` in `src/app/api/mcp/route.ts`) and must not be
  * varied by `reason` -- it would leak the same distinction the body withholds.
  */
 export const authenticateMcpRequest = async (
@@ -329,6 +340,11 @@ export const authenticateMcpRequest = async (
 
   if (record.revokedAt) return { ok: false, failure: { reason: "REVOKED" } };
   if (record.expiresAt && record.expiresAt <= now) {
+    return { ok: false, failure: { reason: "EXPIRED" } };
+  }
+  // An OAuth access token is shorter-lived than its connection. Claude reads the 401 as "refresh
+  // now". Static tokens carry no `accessExpiresAt` and are untouched.
+  if (record.accessExpiresAt && record.accessExpiresAt <= now) {
     return { ok: false, failure: { reason: "EXPIRED" } };
   }
 

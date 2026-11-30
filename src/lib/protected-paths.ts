@@ -36,6 +36,9 @@ export const PROTECTED_PAGE_PATHS = [
   "/profile",
   "/preferences",
   "/admin",
+  // The OAuth Allow screen: names the signed-in user and the app asking, and its query carries the
+  // PKCE challenge, so a copy on disk is a stale grant screen.
+  "/oauth",
   // The Telegram Mini App. It has no NextAuth session -- it authenticates with `initData` -- so
   // nothing above notices that it is every bit as user-specific as `/transactions`.
   "/tg",

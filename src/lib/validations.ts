@@ -161,6 +161,19 @@ export const MAX_UPDATE_TRANSACTIONS = 50;
 /** Longest lifetime the MCP token UI will mint. Anything longer is re-minted deliberately. */
 export const MAX_TOKEN_EXPIRY_DAYS = 365;
 
+/** The lifetimes offered when minting or authorizing a token; `null` is Never. One list, so the
+ *  profile form and the OAuth consent POST cannot drift apart. */
+export const TOKEN_EXPIRY_DAYS: readonly (number | null)[] = [30, 90, MAX_TOKEN_EXPIRY_DAYS, null];
+
+/** The expiry chips, labelled. Bounded by default: an unbounded credential should be a deliberate
+ *  choice. `null` is the "Never" option. Shared by the profile forms and the OAuth Allow screen. */
+export const TOKEN_EXPIRY_OPTIONS: { label: string; days: number | null }[] = TOKEN_EXPIRY_DAYS.map(
+  (days) => ({
+    label: days === null ? "Never" : days === 365 ? "1 year" : `${days} days`,
+    days,
+  }),
+);
+
 /** Longest lifetime for a token that can write. Shorter than the read cap on purpose: it bounds
  *  how long a leaked writing credential stays useful, which revocation alone cannot do when the
  *  leak goes unnoticed. A Telegram bot token is exempt; see `tokenExpiryRefusal`. */

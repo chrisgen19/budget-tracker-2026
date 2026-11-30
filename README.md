@@ -195,7 +195,7 @@ Pick by which database you want to read:
 | | Reads | Auth | Setup |
 |---|---|---|---|
 | **[Local (stdio)](#option-a-local-stdio)** | whatever `DATABASE_URL` points at, usually your dev database | none, it is your own machine | config file per client |
-| **[Remote (HTTP)](#option-b-remote-http)** | the deployed app's database, i.e. **production** | scoped bearer token, revocable | mint a token, one command |
+| **[Remote (HTTP)](#option-b-remote-http)** | the deployed app's database, i.e. **production** | OAuth consent (Claude connector) or a scoped bearer token, both revocable | paste the URL, or mint a token |
 
 Twelve of the fifteen tools are read-only. `scan_receipt` writes nothing either, but each call
 spends one of your monthly receipt scans, so it is scoped separately and is never granted by
@@ -305,7 +305,27 @@ Your endpoint is `https://<your-domain>/api/mcp`.
 > because those requests come from Anthropic's servers, not your machine, so `localhost` will not
 > work. The `mcp-remote` bridge below runs locally and has no such restriction.
 
-#### 2. Mint a token
+#### 2. Connect with just the URL (Claude connector)
+
+The app is its own OAuth authorization server, so Claude (web, Desktop, mobile) needs nothing but
+the endpoint address:
+
+1. Settings → Connectors → Add custom connector, and enter `https://<your-domain>/api/mcp`.
+   Leave the OAuth Client ID and Secret blank and add no header.
+2. Click **Connect**. Log in to the app if asked, tick the scopes Claude may use, pick an expiry,
+   and click **Allow**.
+
+The connection renews itself until the expiry you picked. It is listed under **Profile → MCP
+Access → Connected apps**, where **Disconnect** ends it; Claude's next call then fails and it
+offers to reconnect. A write scope has to carry an expiry of at most 90 days, as with a hand-made
+token, and writes still need the write switch turned on in MCP Access. The design is in
+[`docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`](docs/superpowers/specs/2026-11-30-mcp-oauth-design.md).
+
+`NEXTAUTH_URL` must be the public origin (it is the OAuth issuer). The static-token paths below
+still work and remain an alternative: Claude Code and `mcp-remote` can also use the OAuth loopback
+flow (redirect path `/callback` or `/oauth/callback`), but a static token is the fallback if the connector flow is ever unavailable.
+
+#### 3. Or mint a token (static credential)
 
 In the deployed app, go to **Profile → MCP Access**:
 
@@ -323,7 +343,7 @@ Copy the token immediately. Only its SHA-256 is stored, so it cannot be shown ag
 token is re-minted, not recovered. Revoke from the same screen at any time; it takes effect on
 the next request.
 
-#### 3a. Claude Code
+#### 3a. Claude Code (static token)
 
 ```bash
 claude mcp add --transport http budget https://<your-domain>/api/mcp \
@@ -334,7 +354,7 @@ claude mcp add --transport http budget https://<your-domain>/api/mcp \
 `-s user` makes it available in every project; the default `local` scopes it to the current
 directory. Check it with `claude mcp list`.
 
-#### 3b. Claude Desktop
+#### 3b. Claude Desktop (static token)
 
 Desktop's `claude_desktop_config.json` handles **local stdio servers only**, so a remote endpoint
 needs one of these instead.
@@ -343,20 +363,16 @@ Use **`x-api-key`**, not `Authorization`, for both options below. The endpoint a
 but every client that implements OAuth treats `Authorization` as its own: Claude Desktop's
 connector dialog refuses the name outright ("OAuth already sets the Authorization header"), and
 `mcp-remote` responds to a 401 on it by abandoning the static credential and attempting dynamic
-client registration, which fails against an app that is not an OAuth server. Authenticating on
-the first request avoids emitting the 401 that starts either cascade.
+client registration instead of using it. Authenticating on the first request avoids emitting
+the 401 that starts that flow.
 
-> The endpoint's 401 now says `ApiKey realm="budgettracker", header="x-api-key"` instead of
-> `Bearer`. That is a hedge, not a fix, and its effect on clients is **unverified**: an SDK-based
-> client that has an auth provider, `mcp-remote` included, starts OAuth discovery on *any* 401
-> whatever the challenge says. If you see **"Couldn't register with this connector's sign-in
-> service"**, the cause is almost always an expired or revoked token. Re-mint it in
-> **Profile → MCP Access** and re-add the connector with an `x-api-key` header, rather than
-> retrying the sign-in.
+> If Claude shows **"Couldn't register with this connector's sign-in service"** on a connector
+> that uses a static header, the token is almost always expired or revoked. Re-mint it in
+> **Profile → MCP Access**, or switch to the URL-only connector above.
 
-**Custom connector.** Settings → Connectors → Add custom connector, leave the OAuth Client ID and
-Secret **blank** (this app is not an OAuth authorization server, and its discovery endpoints
-return 404), then add a request header named `x-api-key` with the raw token as its value, no
+**Custom connector with a header.** The URL-only flow above is the normal route. If you would
+rather use a static token: Settings → Connectors → Add custom connector, leave the OAuth Client ID
+and Secret blank, then add a request header named `x-api-key` with the raw token as its value, no
 scheme prefix. Request-header authentication is in beta and rolled out on request; if the field
 does not appear, use the bridge.
 

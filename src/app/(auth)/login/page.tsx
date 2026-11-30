@@ -5,6 +5,7 @@ import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { safeCallbackPath } from "@/lib/safe-callback";
 import { loginSchema, type LoginInput } from "@/lib/validations";
 import { LogIn, Eye, EyeOff, Wallet, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
@@ -54,7 +55,7 @@ function LoginForm() {
     if (result?.error) {
       setError(result.error);
     } else {
-      router.push("/dashboard");
+      router.push(safeCallbackPath(searchParams.get("callbackUrl"), window.location.origin));
       router.refresh();
     }
   };

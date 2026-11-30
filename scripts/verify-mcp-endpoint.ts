@@ -16,6 +16,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { mintMcpToken } from "../src/lib/mcp/tokens";
+import { protectedResourceMetadataUrl } from "../src/lib/oauth/config";
 import {
   MCP_TOOL_SCOPES,
   grantCoversTool,
@@ -111,14 +112,14 @@ async function main() {
   // --- Rejections ---
   const anonymous = await rawStatus(null);
   check("an unauthenticated request is 401", anonymous.status, 401);
-  // Not `Bearer`: that is RFC 6750's OAuth challenge, which this app is not an authorization
-  // server for. This pins the header value only. It does not prove how any client reacts: the MCP
-  // SDK's client enters its OAuth flow on any 401 when it has an authProvider, so a client such as
-  // `mcp-remote` can still start discovery whatever this says (see `WWW_AUTHENTICATE` in route.ts).
+  // One challenge for every failure reason, pointing at the protected resource metadata. This pins
+  // the header value only; it does not prove how any client reacts to it. NEXTAUTH_URL must match
+  // the server under test, since the route builds the value from it.
+  const CHALLENGE = `Bearer resource_metadata="${protectedResourceMetadataUrl()}"`;
   check(
-    "the 401 challenge names the api key rather than advertising bearer auth",
+    "the 401 challenge points at the protected resource metadata",
     anonymous.headers.get("www-authenticate"),
-    'ApiKey realm="budgettracker", header="x-api-key"'
+    CHALLENGE
   );
   const unknownToken = await rawStatus("Bearer btmcp_nope");
   check("an unknown token is 401", unknownToken.status, 401);
@@ -127,7 +128,7 @@ async function main() {
   check(
     "a rejected token gets the same challenge as a missing one",
     unknownToken.headers.get("www-authenticate"),
-    'ApiKey realm="budgettracker", header="x-api-key"'
+    CHALLENGE
   );
 
   // --- Full access ---

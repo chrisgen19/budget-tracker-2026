@@ -2,6 +2,31 @@
 
 All notable development history for the Budget Tracker app.
 
+## 2026-11-30 - Claude connects to the MCP endpoint with only its URL (OAuth)
+
+- **The app is now an OAuth 2.1 authorization server for `/api/mcp`.** Adding the connector in
+  Claude needs only `https://<domain>/api/mcp`: click Connect, log in, tick the scopes and an
+  expiry on the Allow screen, click Allow. It replaces the "Couldn't register with this connector's
+  sign-in service" failure that a bare URL used to produce, and reverses the static-tokens-only
+  decision from #123.
+- **New routes:** `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`
+  (and its `/api/mcp` spelling), `POST /api/oauth/register`, the `/oauth/authorize` page,
+  `POST /api/oauth/authorize`, `POST /api/oauth/token` and `POST /api/oauth/revoke`. Public clients
+  only, PKCE S256, redirect URIs limited to Claude's hosts and loopback.
+- **A connection is an ordinary `McpToken` row**, so scopes, the write lease, per-token rate
+  limiting and provenance work unchanged. Access tokens last an hour and refresh tokens rotate,
+  to the expiry the person chose; a replayed authorization code revokes the connection it made, and
+  refresh reuse is detected one rotation back. Connections are listed and disconnected under
+  Profile > MCP Access > Connected apps.
+- **The `/api/mcp` 401 challenge is now `Bearer resource_metadata=...`** (it was `ApiKey`, which
+  existed only while there was no authorization server). Static tokens, `x-api-key` and the
+  `mcp-remote` bridge are unchanged and still work. Login now honours a same-origin `callbackUrl`.
+- **Deploy:** one additive migration, no backfill, no new environment variable beyond
+  `NEXTAUTH_URL` being the public origin. If the flow misbehaves, re-add the connector with an
+  `x-api-key` header while it is fixed.
+- `scripts/verify-mcp-oauth.ts` proves the flow end to end; see `.claude/rules/testing.md`.
+  Design: `docs/superpowers/specs/2026-11-30-mcp-oauth-design.md`.
+
 ## 2026-11-30 - Unauthenticated MCP requests are rate limited per client address
 
 - **`/api/mcp` now answers 429 with `Retry-After` after 10 failed authentication attempts from

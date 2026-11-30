@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getAuthUserId } from "@/lib/session";
+import { toMcpTokenRecord } from "@/lib/mcp/token-record";
 import { expiryFromDays, mcpTokenSelect } from "@/lib/mcp/tokens";
 import { isTokenDead } from "@/lib/mcp/token-status";
 import { parseScopes } from "@/lib/mcp/scopes";
@@ -62,7 +63,7 @@ export async function PATCH(
   if (count === 0) return NextResponse.json({ error: TOKEN_DEAD }, { status: 409 });
 
   const record = await prisma.mcpToken.findUnique({ where: { id }, select: mcpTokenSelect });
-  return NextResponse.json({ record });
+  return NextResponse.json({ record: record && toMcpTokenRecord(record) });
 }
 
 /**
@@ -126,5 +127,5 @@ export async function DELETE(
   });
 
   const record = await prisma.mcpToken.findUnique({ where: { id }, select: mcpTokenSelect });
-  return NextResponse.json({ record });
+  return NextResponse.json({ record: record && toMcpTokenRecord(record) });
 }
