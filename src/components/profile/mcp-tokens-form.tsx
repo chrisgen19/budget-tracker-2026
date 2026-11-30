@@ -142,7 +142,8 @@ export function McpTokensForm() {
       await deleteMcpToken(deleting.id);
       setTokens((current) => (current ?? []).filter((token) => token.id !== deleting.id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete token");
+      if (deleting.oauthClient) showToast("Could not delete this connection. Please try again.", "error");
+      else setError(err instanceof Error ? err.message : "Failed to delete token");
     } finally {
       setDeletingId(null);
       setDeleting(null);

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Ban, CalendarClock, Link2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isWriteScope, parseScopes, type McpScope } from "@/lib/mcp/scopes";
+import { isPrivilegedScope, parseScopes, type McpScope } from "@/lib/mcp/scopes";
 import { formatDate, relativeTime } from "@/lib/mcp/token-format";
 import { McpTokenExpiryEditor } from "@/components/profile/mcp-token-expiry-editor";
 import { HIT_AREA } from "@/components/profile/mcp-write-access";
@@ -93,7 +93,7 @@ export function McpConnectionRow({
                   key={scope}
                   className={cn(
                     "px-2 py-0.5 rounded-full text-[11px] font-medium",
-                    isWriteScope(scope)
+                    isPrivilegedScope(scope)
                       ? "bg-amber-light text-amber-dark"
                       : "bg-cream-100 text-warm-500"
                   )}

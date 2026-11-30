@@ -178,6 +178,11 @@ describe("McpTokenList connections", () => {
     expect(screen.getByText("Budget").className).not.toContain("bg-amber-light");
   });
 
+  it("colours receipts:scan amber too, since it spends scan credit", () => {
+    renderList([connection({ scopes: ["budget:read", "receipts:scan"] })], "connections");
+    expect(screen.getByText("Scan receipts").className).toContain("bg-amber-light");
+  });
+
   it("says Disconnect, not Revoke, and passes the token on", () => {
     const { onRevoke } = renderList([connection()], "connections");
 
