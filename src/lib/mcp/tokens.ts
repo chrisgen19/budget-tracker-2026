@@ -31,7 +31,14 @@ export type McpAuthFailure =
   | { reason: "INVALID" }
   | { reason: "REVOKED" }
   | { reason: "EXPIRED" }
-  | { reason: "RATE_LIMITED"; retryAfterSeconds: number };
+  /**
+   * `scope` says which ceiling refused, because the two have nothing in common from the
+   * client's side. `"token"` is the per-token window: the credential is real and is being
+   * pulled too hard. `"client"` is the per-address failure budget, which is reached by requests
+   * that presented no credential or an unknown one -- so a message about "this token" would
+   * send a misconfigured client looking for a token it never set.
+   */
+  | { reason: "RATE_LIMITED"; retryAfterSeconds: number; scope: "token" | "client" };
 
 export type McpAuthResult =
   | {
@@ -221,7 +228,11 @@ const chargeAuthFailure = (client: string, now: Date): McpAuthResult | null => {
   if (budget.exhausted) {
     return {
       ok: false,
-      failure: { reason: "RATE_LIMITED", retryAfterSeconds: budget.retryAfterSeconds },
+      failure: {
+        reason: "RATE_LIMITED",
+        retryAfterSeconds: budget.retryAfterSeconds,
+        scope: "client",
+      },
     };
   }
 
@@ -297,6 +308,7 @@ export const authenticateMcpRequest = async (
       failure: {
         reason: "RATE_LIMITED",
         retryAfterSeconds: Math.max(1, Math.ceil((resetsAt - now.getTime()) / 1000)),
+        scope: "token",
       },
     };
   }

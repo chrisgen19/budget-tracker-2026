@@ -98,12 +98,17 @@ const jsonRpcError = (status: number, code: number, message: string) =>
  */
 const unauthorized = (failure: McpAuthFailure) => {
   if (failure.reason === "RATE_LIMITED") {
+    // The two ceilings need different words. The per-token one is reached by a credential that
+    // is real and being pulled too hard, so naming the token is the useful instruction. The
+    // per-address one is reached by requests carrying no credential or an unknown one, and
+    // "this token" would send a client that never configured one looking for the wrong thing.
+    const message =
+      failure.scope === "token"
+        ? "Rate limit exceeded for this token."
+        : "Too many failed authentication attempts. Check the token this client sends.";
+
     return NextResponse.json(
-      {
-        jsonrpc: "2.0",
-        error: { code: JSONRPC_UNAUTHORIZED, message: "Rate limit exceeded for this token." },
-        id: null,
-      },
+      { jsonrpc: "2.0", error: { code: JSONRPC_UNAUTHORIZED, message }, id: null },
       { status: 429, headers: { "Retry-After": String(failure.retryAfterSeconds) } }
     );
   }

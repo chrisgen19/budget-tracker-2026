@@ -104,6 +104,16 @@ describe("authenticateMcpRequest throttling", () => {
     expect(result.failure.retryAfterSeconds).toBe(MCP_AUTH_THROTTLE.windowMs / 1000);
   });
 
+  /** The route renders a different message per scope, so the wrong one misdirects a client. */
+  it("marks the refusal as the client ceiling, not the token one", async () => {
+    await exhaustBudget();
+
+    const result = await authenticateMcpRequest(headers(), NOW);
+    expect(result.ok).toBe(false);
+    if (result.ok || result.failure.reason !== "RATE_LIMITED") return;
+    expect(result.failure.scope).toBe("client");
+  });
+
   /**
    * The case that decided the design. A working token and the looping client shared one NAT
    * address during the incident this guards against, so a budget charged per request rather than
