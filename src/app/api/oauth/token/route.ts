@@ -7,36 +7,10 @@ import { claimAuthorizationCode } from "@/lib/oauth/codes";
 import { mcpResourceUrl } from "@/lib/oauth/config";
 import { createConnection, revokeConnection, rotateConnection, tokenLimiter } from "@/lib/oauth/connections";
 import { isValidVerifier, s256Challenge } from "@/lib/oauth/secrets";
-import { readFormDataWithinLimit, readJsonWithinLimit } from "@/lib/request-size";
-
-const MAX_BODY_BYTES = 8 * 1024;
-const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" };
-
-type OAuthErrorCode =
-  | "invalid_request"
-  | "invalid_client"
-  | "invalid_grant"
-  | "invalid_scope"
-  | "invalid_target"
-  | "unsupported_grant_type"
-  | "temporarily_unavailable"
-  | "server_error";
-
-type Fields = Record<string, string>;
+import { NO_STORE, oauthError, readFields, type Fields } from "@/lib/oauth/http";
 
 /** What one request's handlers share: its clock and a way to charge the address budget. */
 type Context = { now: Date; client: OAuthClientSummary; charge: () => void };
-
-const oauthError = (
-  error: OAuthErrorCode,
-  description: string,
-  status = 400,
-  extraHeaders: Record<string, string> = {},
-): NextResponse =>
-  NextResponse.json(
-    { error, error_description: description },
-    { status, headers: { ...NO_STORE, ...extraHeaders } },
-  );
 
 const log = (level: "info" | "warn", fields: Record<string, unknown>): void => {
   console[level](JSON.stringify(fields));
@@ -65,42 +39,6 @@ const SINGLE_VALUED = [
   "scope",
   "resource",
 ] as const;
-
-/** Only string values survive, from either body format: OAuth parameters are all strings. */
-const toFields = (entries: Iterable<[string, unknown]>): Fields => {
-  const fields: Fields = {};
-  for (const [key, value] of entries) if (typeof value === "string") fields[key] = value;
-  return fields;
-};
-
-/**
- * Parse the body by `content-type`: form-urlencoded (what OAuth clients send) or JSON (which
- * some send anyway). Both are metered to `MAX_BODY_BYTES`. Answers a `Response` on refusal.
- */
-const readFields = async (request: Request): Promise<Fields | Response> => {
-  const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
-  try {
-    if (type === "application/x-www-form-urlencoded") {
-      const read = await readFormDataWithinLimit(request, MAX_BODY_BYTES);
-      if (!read.ok) return oauthError("invalid_request", "The request body is too large.", 413);
-      const repeated = SINGLE_VALUED.find((key) => read.value.getAll(key).length > 1);
-      if (repeated) return oauthError("invalid_request", `${repeated} must not be repeated.`);
-      return toFields(read.value.entries());
-    }
-    if (type === "application/json") {
-      const read = await readJsonWithinLimit(request, MAX_BODY_BYTES);
-      if (!read.ok) return oauthError("invalid_request", "The request body is too large.", 413);
-      const value = read.value;
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return oauthError("invalid_request", "The request body must be an object.");
-      }
-      return toFields(Object.entries(value));
-    }
-  } catch {
-    return oauthError("invalid_request", "The request body could not be parsed.");
-  }
-  return oauthError("invalid_request", "Send the parameters as application/x-www-form-urlencoded.");
-};
 
 /**
  * PKCE S256 (RFC 7636): the verifier's shape first, then a constant-time compare of its
@@ -197,7 +135,7 @@ const handleTokenRequest = async (request: Request): Promise<Response> => {
   }
   const charge = () => tokenLimiter.record(clientKey, now.getTime());
 
-  const fields = await readFields(request);
+  const fields = await readFields(request, SINGLE_VALUED);
   if (fields instanceof Response) return fields;
 
   const grantType = fields.grant_type;

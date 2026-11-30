@@ -265,6 +265,7 @@ const findPresentedToken = async (presented: string) => {
       tokenHash: true,
       revokedAt: true,
       expiresAt: true,
+      accessExpiresAt: true,
     },
   });
 
@@ -336,6 +337,11 @@ export const authenticateMcpRequest = async (
 
   if (record.revokedAt) return { ok: false, failure: { reason: "REVOKED" } };
   if (record.expiresAt && record.expiresAt <= now) {
+    return { ok: false, failure: { reason: "EXPIRED" } };
+  }
+  // An OAuth access token is shorter-lived than its connection. Claude reads the 401 as "refresh
+  // now". Static tokens carry no `accessExpiresAt` and are untouched.
+  if (record.accessExpiresAt && record.accessExpiresAt <= now) {
     return { ok: false, failure: { reason: "EXPIRED" } };
   }
 
