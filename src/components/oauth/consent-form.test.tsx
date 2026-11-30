@@ -39,6 +39,12 @@ afterEach(() => {
 });
 
 describe("ConsentForm", () => {
+  it("shows no Profile-only copy and ends the write description with the expiry rule", () => {
+    const { container } = renderForm();
+    expect(container.textContent).not.toMatch(/below|Used by/);
+    expect(container.textContent).toContain("Cannot delete anything. Must expire within 90 days.");
+  });
+
   it("shows who is asking and who is signed in", () => {
     renderForm();
     expect(screen.getByRole("heading", { name: "Claude wants to use your budget" })).not.toBeNull();

@@ -1,6 +1,15 @@
 import { cn } from "@/lib/utils";
 import { MCP_SCOPE_LABELS, isWriteScope, type McpScope } from "@/lib/mcp/scopes";
-import { TOKEN_EXPIRY_OPTIONS } from "@/components/profile/mcp-token-create";
+
+/** Profile-form copy ("below", "Used by") means nothing here, so this scope has its own wording. */
+const CONSENT_LABEL_OVERRIDES: Partial<Record<McpScope, string>> = {
+  "transactions:write":
+    MCP_SCOPE_LABELS["transactions:write"].split("Cannot delete anything.")[0] +
+    "Cannot delete anything. Must expire within 90 days.",
+};
+
+const consentLabel = (scope: McpScope): string => CONSENT_LABEL_OVERRIDES[scope] ?? MCP_SCOPE_LABELS[scope];
+import { TOKEN_EXPIRY_OPTIONS } from "@/lib/validations";
 
 interface ScopeGroupProps {
   legend: string;
@@ -36,7 +45,7 @@ export function ScopeGroup({ legend, hint, scopes, selected, onToggle }: ScopeGr
               >
                 {scope}
               </span>
-              <span className="block text-warm-400">{MCP_SCOPE_LABELS[scope]}</span>
+              <span className="block text-warm-400">{consentLabel(scope)}</span>
             </span>
           </label>
         ))}
