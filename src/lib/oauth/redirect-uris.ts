@@ -1,0 +1,57 @@
+const HOSTED_CALLBACKS: readonly string[] = [
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+];
+const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1"];
+const LOOPBACK_PATH = "/callback";
+
+const parse = (uri: string): URL | null => {
+  try {
+    return new URL(uri);
+  } catch {
+    return null;
+  }
+};
+
+const isBare = (url: URL): boolean =>
+  url.search === "" && url.hash === "" && url.username === "" && url.password === "";
+
+const isLoopbackUrl = (url: URL): boolean =>
+  url.protocol === "http:" &&
+  LOOPBACK_HOSTS.includes(url.hostname) &&
+  url.pathname === LOOPBACK_PATH &&
+  isBare(url);
+
+/** True for `http://localhost` or `http://127.0.0.1` on the callback path, any port. */
+export const isLoopbackRedirect = (uri: string): boolean => {
+  const url = parse(uri);
+  return url !== null && isLoopbackUrl(url);
+};
+
+/** The registration-time allowlist: Claude's two hosted callbacks, or a loopback callback. */
+export const isAllowedRedirectUri = (uri: string): boolean => {
+  const url = parse(uri);
+  if (!url) return false;
+  if (isLoopbackUrl(url)) return true;
+  return (
+    url.protocol === "https:" &&
+    url.port === "" &&
+    isBare(url) &&
+    HOSTED_CALLBACKS.includes(`${url.protocol}//${url.hostname}${url.pathname}`)
+  );
+};
+
+/**
+ * Authorization-time check: exact match against a registered URI, except that a loopback URI
+ * ignores the port (RFC 8252 section 7.3). The host is still compared, so `localhost` and
+ * `127.0.0.1` are different.
+ */
+export const redirectUriMatches = (registered: readonly string[], presented: string): boolean => {
+  if (registered.includes(presented)) return true;
+  const presentedUrl = parse(presented);
+  if (!presentedUrl || !isLoopbackUrl(presentedUrl)) return false;
+  return registered.some((uri) => {
+    const url = parse(uri);
+    return url !== null && isLoopbackUrl(url) && url.hostname === presentedUrl.hostname;
+  });
+};
