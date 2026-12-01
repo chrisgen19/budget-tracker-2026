@@ -268,9 +268,13 @@ session that registered on one port and authorizes on another still works.
 ### Dynamic client registration (`POST /api/oauth/register`)
 
 - Throttled per client address with `readClientKey` from `src/lib/mcp/auth-throttle.ts`, on its
-  own budget separate from the MCP auth-failure budget, counting **every** registration (not only
-  failures), since a registration is a write. Over budget: 429 with `Retry-After`. Suggested
-  ceiling: 10 per hour per address (builder may tune).
+  own budget separate from the MCP auth-failure budget, counting only **accepted** registrations,
+  since those are the writes. Over budget: 429 with `Retry-After`. Ceiling: 10 per hour per
+  address. It first charged every request that reached validation, and on the first production
+  day that let ten refused attempts lock an address out for an hour behind a 429 that hid the
+  real 400; a refusal writes nothing, so it is not charged. The slot is reserved after
+  validation and before the insert, with the check and the charge adjacent and no `await`
+  between them: charging after the insert let a concurrent burst all pass the check first.
 - Body capped with the existing request-size helper (`src/lib/request-size.ts`); a few KB is
   plenty.
 - Parsed with `OAuthClientMetadataSchema`. Refusals answer 400 with RFC 7591
@@ -278,7 +282,14 @@ session that registered on one port and authorizes on another still works.
   - no `redirect_uris`, or any one failing `isAllowedRedirectUri`;
   - `grant_types` outside `authorization_code` / `refresh_token`;
   - `response_types` other than `code`;
-  - `token_endpoint_auth_method` other than `none` (absent means `none`).
+  - `token_endpoint_auth_method` other than `none`, `client_secret_post` or `client_secret_basic`
+    (absent means `none`). The two secret methods are accepted but the client is still registered
+    public and answered `none` with no secret, as RFC 7591 section 3.2.1 allows the server to
+    replace requested metadata. Refusing them stopped such clients before the Allow screen.
+  - Every refusal logs `oauth_register_refused` with the error, the client key, and a clipped
+    description of the body: client name, redirect **hosts** only, auth method, grant and
+    response types. A refusal was previously silent, which left a day of failed connects with no
+    trace of their reason.
 - `client_name` is kept, trimmed to 100 characters, and shown on the Allow screen as the app's
   claim about itself; the return-address panel is what the person should trust. Absent means
   "Unnamed app".
@@ -552,8 +563,9 @@ An unidentified client on the office network (`103.163.143.135`) has been reques
 `/api/mcp`. Once those documents exist it will likely proceed to register. The register
 throttle bounds it to the per-address ceiling, the 24-hour prune removes what it registers, and
 it cannot get further than the Allow screen without someone's login and click. Two structured
-log events make it visible: `oauth_client_registered` (client name, redirect hosts, client key)
-and `oauth_register_throttled`.
+log events make it visible: `oauth_client_registered` (client name, redirect hosts, client key),
+`oauth_register_refused` and `oauth_register_throttled`. A refused registration is not charged
+against the throttle, so a client looping on a 400 is bounded only by its own retry rate.
 
 ### Service worker and middleware
 
@@ -565,7 +577,7 @@ and `oauth_register_throttled`.
 ### Logging
 
 Structured JSON lines in the style of the existing `analytics_request` and
-`mcp_auth_throttle_saturated` events: `oauth_client_registered`, `oauth_register_throttled`,
+`mcp_auth_throttle_saturated` events: `oauth_client_registered`, `oauth_register_refused`, `oauth_register_throttled`,
 `oauth_authorized` (client, scopes, expiry), `oauth_denied`, `oauth_code_reuse`,
 `oauth_refresh_reuse_revoked`, `oauth_refresh_reuse_in_grace` (token id only). Never log a code, token or verifier.
 
