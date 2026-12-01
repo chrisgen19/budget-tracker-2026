@@ -181,14 +181,29 @@ describe("POST /api/oauth/register", () => {
     warn.mockRestore();
   });
 
-  it("does not count a registration whose create throws", async () => {
+  it("caps a concurrent burst of valid registrations at the ceiling", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    mocks.create.mockRejectedValueOnce(new Error("db down"));
-    await POST(post({ redirect_uris: [HOSTED] }));
-    for (let i = 0; i < 10; i += 1) {
-      expect((await POST(post({ redirect_uris: [HOSTED] }))).status).toBe(201);
-    }
-    expect((await POST(post({ redirect_uris: [HOSTED] }))).status).toBe(429);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    mocks.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { id: "row-1", createdAt: new Date("2026-11-30T00:00:00.000Z"), ...data };
+    });
+    const results = await Promise.all(Array.from({ length: 30 }, () => POST(post({ redirect_uris: [HOSTED] }))));
+    const statuses = results.map((res) => res.status);
+    expect(statuses.filter((s) => s === 201)).toHaveLength(10);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(20);
+    expect(mocks.create).toHaveBeenCalledTimes(10);
+    warn.mockRestore();
+    info.mockRestore();
+  });
+
+  it("answers a deeply nested refused body with 400, not a stack overflow", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const depth = 4000;
+    const nested = "[".repeat(depth) + "]".repeat(depth);
+    const res = await POST(post(`{"redirect_uris":["${HOSTED}"],"grant_types":${nested}}`));
+    expect(res.status).toBe(400);
+    expect(warn.mock.calls.some((c) => String(c[0]).includes("oauth_register_failed"))).toBe(false);
     warn.mockRestore();
   });
 

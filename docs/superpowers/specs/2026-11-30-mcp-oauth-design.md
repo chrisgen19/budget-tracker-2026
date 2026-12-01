@@ -272,7 +272,9 @@ session that registered on one port and authorizes on another still works.
   since those are the writes. Over budget: 429 with `Retry-After`. Ceiling: 10 per hour per
   address. It first charged every request that reached validation, and on the first production
   day that let ten refused attempts lock an address out for an hour behind a 429 that hid the
-  real 400; a refusal writes nothing, so it is not charged.
+  real 400; a refusal writes nothing, so it is not charged. The slot is reserved after
+  validation and before the insert, with the check and the charge adjacent and no `await`
+  between them: charging after the insert let a concurrent burst all pass the check first.
 - Body capped with the existing request-size helper (`src/lib/request-size.ts`); a few KB is
   plenty.
 - Parsed with `OAuthClientMetadataSchema`. Refusals answer 400 with RFC 7591

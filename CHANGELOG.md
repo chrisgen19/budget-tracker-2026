@@ -14,9 +14,10 @@ All notable development history for the Budget Tracker app.
 - **`client_secret_post` and `client_secret_basic` are accepted.** The client is still
   registered public and answered `token_endpoint_auth_method: "none"` with no secret, which
   RFC 7591 section 3.2.1 allows.
-- **Only accepted registrations count against the per-address limit** (10 an hour). A refusal
-  writes nothing, so it is no longer charged, and a misconfigured client keeps seeing its real
-  error.
+- **Only registrations that pass validation count against the per-address limit** (10 an
+  hour). A refusal writes nothing, so it is no longer charged, and a misconfigured client keeps
+  seeing its real error. The slot is reserved before the insert, with no `await` between the
+  check and the charge, so a concurrent burst cannot pass the check together.
 
 ## 2026-11-30 - Claude connects to the MCP endpoint with only its URL (OAuth)
 

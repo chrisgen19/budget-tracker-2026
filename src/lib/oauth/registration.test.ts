@@ -45,6 +45,20 @@ describe("describeRefusedBody", () => {
     expect(fields.redirectHosts).toHaveLength(5);
   });
 
+  it("logs only the host of a redirect_uris sent as a single string", () => {
+    const fields = describeRefusedBody({ redirect_uris: "http://localhost:3334/oauth/callback?state=SECRET" });
+    expect(fields.redirectHosts).toBe("http://localhost:3334");
+    expect(JSON.stringify(fields)).not.toContain("SECRET");
+    expect(describeRefusedBody({ redirect_uris: 5 }).redirectHosts).toBe("<number>");
+    expect(describeRefusedBody({}).redirectHosts).toBeUndefined();
+  });
+
+  it("describes ~4,000 nested arrays without recursing", () => {
+    const depth = 4000;
+    const nested: unknown = JSON.parse("[".repeat(depth) + "]".repeat(depth));
+    expect(describeRefusedBody({ grant_types: nested }).grantTypes).toEqual(["<array>"]);
+  });
+
   it("reports the type of a non-string auth method rather than its value", () => {
     expect(describeRefusedBody({ token_endpoint_auth_method: { a: 1 } }).tokenEndpointAuthMethod).toBe("object");
   });

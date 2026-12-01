@@ -60,10 +60,18 @@ export const findRegistrationProblem = (
   return null;
 };
 
+/** A string clipped, anything else as a type marker. Never recurses. */
+const clipScalar = (value: unknown): string =>
+  typeof value === "string" ? value.slice(0, MAX_LOGGED_LENGTH) : `<${Array.isArray(value) ? "array" : typeof value}>`;
+
+/**
+ * One level only: a nested array becomes `<array>`. Recursing let an 8 KB body of ~4,000 nested
+ * arrays overflow the stack and turn a 400 into a 500.
+ */
 const clip = (value: unknown): unknown => {
-  if (typeof value === "string") return value.slice(0, MAX_LOGGED_LENGTH);
-  if (Array.isArray(value)) return value.slice(0, MAX_LOGGED_ITEMS).map(clip);
-  return value === undefined ? undefined : typeof value;
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) return value.slice(0, MAX_LOGGED_ITEMS).map(clipScalar);
+  return typeof value === "string" ? clipScalar(value) : typeof value;
 };
 
 /** A redirect URI's host only, or a marker for one that does not parse. Never the full URI. */
@@ -87,7 +95,11 @@ export const describeRefusedBody = (body: unknown): Record<string, unknown> => {
   const uris = body.redirect_uris;
   return {
     clientName: clip(body.client_name),
-    redirectHosts: Array.isArray(uris) ? uris.slice(0, MAX_LOGGED_ITEMS).map(hostOf) : clip(uris),
+    redirectHosts: Array.isArray(uris)
+      ? uris.slice(0, MAX_LOGGED_ITEMS).map(hostOf)
+      : uris === undefined
+        ? undefined
+        : hostOf(uris),
     tokenEndpointAuthMethod: clip(body.token_endpoint_auth_method),
     grantTypes: clip(body.grant_types),
     responseTypes: clip(body.response_types),
